@@ -29,6 +29,7 @@ const state = {
     tab: 'single', groupActiveId: null, groupPollTimer: null, groupBusy: false, workspace: null,
     coachGuideId: null, coachDays: 7, coachPreview: null, coachReports: [], coachActiveId: null,
     coachPollTimer: null, coachBusy: false, hasGuide: false,
+    guidesLoaded: false, guides: [], guideId: null, useGuide: null,
     period: { projectId: null, type: 'week', options: [] }, periodDueShown: false },
 };
 
@@ -1918,6 +1919,64 @@ function coachRoundOptions(selectedId) {
   }).join('');
 }
 
+/* -------------------------------------------- 结合训练法（单局 / 对比 / 周期） */
+
+const GUIDE_USE_KEY = 'aimlog.ai.useGuide';
+
+function loadGuidePref() {
+  try { return localStorage.getItem(GUIDE_USE_KEY) !== '0'; } catch (e) { return true; }
+}
+
+function saveGuidePref(on) {
+  try { localStorage.setItem(GUIDE_USE_KEY, on ? '1' : '0'); } catch (e) { /* 本地偏好不可用时只影响下次默认 */ }
+}
+
+async function ensureCoachGuide() {
+  if (state.coach.guidesLoaded) return;
+  try {
+    const data = await api('/api/training-guides');
+    state.coach.guides = data.guides || [];
+    state.coach.hasGuide = state.coach.guides.length > 0;
+  } catch (e) {
+    state.coach.guides = [];
+    state.coach.hasGuide = false;
+  }
+  if (!state.coach.guideId || !state.coach.guides.some(g => g.id === state.coach.guideId)) {
+    state.coach.guideId = state.coach.guides[0]?.id || null;
+  }
+  if (typeof state.coach.useGuide !== 'boolean') state.coach.useGuide = loadGuidePref();
+  state.coach.guidesLoaded = true;
+}
+
+function activeGuideId() {
+  return state.coach.hasGuide && state.coach.useGuide ? state.coach.guideId : null;
+}
+
+function guideToggleHtml(guides, guideId, useGuide, prefix = 'coach') {
+  if (!guides?.length) return '';
+  const cur = guides.find(g => g.id === guideId) || guides[0];
+  const picker = guides.length > 1
+    ? `<select class="input guide-select" id="${prefix}-guide-id" aria-label="选择训练法">${guides.map(g => `<option value="${esc(g.id)}" ${g.id === cur.id ? 'selected' : ''}>${esc(g.title || g.id)} · v${esc(g.version || '')}</option>`).join('')}</select>`
+    : `<span class="guide-toggle-name">${esc(cur.title || cur.id)}<span class="guide-toggle-ver">v${esc(cur.version || '')}</span></span>`;
+  return `<div class="guide-toggle-row" data-guide-toggle="${prefix}">
+    <label class="guide-toggle"><input type="checkbox" id="${prefix}-use-guide" ${useGuide ? 'checked' : ''}><span>结合训练法</span></label>
+    ${picker}
+    <span class="guide-toggle-hint">${useGuide ? '会把训练法包（含教练原话全文）随本次证据一起发给 DeepSeek。' : '本次不发送训练法包。'}</span>
+  </div>`;
+}
+
+function bindGuideToggle(root, prefix, rerender) {
+  $(`#${prefix}-use-guide`, root)?.addEventListener('change', async (e) => {
+    state.coach.useGuide = !!e.target.checked;
+    saveGuidePref(state.coach.useGuide);
+    await rerender();
+  });
+  $(`#${prefix}-guide-id`, root)?.addEventListener('change', async (e) => {
+    state.coach.guideId = e.target.value || null;
+    await rerender();
+  });
+}
+
 function renderCoachShell() {
   const cfg = state.coach.config || {};
   const models = cfg.models || [];
@@ -1936,6 +1995,12 @@ function renderCoachShell() {
   }
   const modelOptions = models.map(m => `<option value="${esc(m.id)}" ${sel?.model === m.id ? 'selected' : ''}>${esc(m.name || m.id)}${m.name && m.name !== m.id ? `（${esc(m.id)}）` : ''}${m.is_recommended_model ? ' · 推荐' : ''}</option>`).join('');
   const recName = rec ? (models.find(m => m.id === rec.model)?.name || rec.model) : '';
+  const guideOn = state.coach.hasGuide && state.coach.useGuide;
+  const guideDisclosure = state.coach.hasGuide
+    ? (guideOn
+      ? ' 已开启「结合训练法」：会把本机训练法包（含教练原话全文）一起发给 DeepSeek；教练资料归你所有，点击生成即发送一次。'
+      : ' 当前未开启「结合训练法」：本次不会带上本机训练法包。')
+    : '';
   const keyBox = cfg.configured
     ? `<div class="coach-key-row">
          <span class="coach-status-ok">● 已连接 DeepSeek</span><span class="coach-key-hint">API Key 已加密保存（${esc(cfg.key_hint || '••••')}）</span>
@@ -1961,7 +2026,8 @@ function renderCoachShell() {
     </section>
     ${coachPricingHtml(cfg.pricing, sel?.model)}
     <section class="card card-pad coach-card">
-      <h2>复盘哪一局</h2><div class="card-sub">AI 会收到：本局汇总指标、config 里的灵敏度/DPI/FOV/分辨率/平均帧率、标签与备注、同项目此前最多 10 局的汇总对比、由本局 CSV 算出的逐杀统计，以及由本机录像声音离线算出的逐枪计时统计（可用时）。<b>不上传视频、音频、截图、API Key 或本机路径，也不会带上本机训练法包。</b>${state.coach.hasGuide ? '教练资料只在「教练对照」页发送。' : ''}</div>
+      <h2>复盘哪一局</h2><div class="card-sub">AI 会收到：本局汇总指标、config 里的灵敏度/DPI/FOV/分辨率/平均帧率、标签与备注、同项目此前最多 10 局的汇总对比、由本局 CSV 算出的逐杀统计，以及由本机录像声音离线算出的逐枪计时统计（可用时）。<b>不上传视频、音频、截图、API Key 或本机路径。</b>${guideDisclosure}</div>
+      ${guideToggleHtml(state.coach.guides, state.coach.guideId, state.coach.useGuide, 'coach')}
       <div class="field" style="margin-top:12px"><label for="coach-round">选择对局</label><select id="coach-round" class="input" ${(state.coach.rounds || []).length ? '' : 'disabled'}>${coachRoundOptions(state.coach.roundId)}</select></div>
       <div class="coach-generate-row"><button type="button" class="btn primary coach-cta" id="coach-generate">让 DeepSeek 复盘这一局</button><span class="coach-generate-hint" id="coach-generate-hint"></span></div>
     </section>
@@ -1969,6 +2035,7 @@ function renderCoachShell() {
   </div>`;
   bindCoachControls();
   bindCoachTabs();
+  bindGuideToggle($('#view'), 'coach', renderCoach);
   updateCoachGenerateState();
 }
 
@@ -2154,7 +2221,7 @@ function updateCoachResult() {
   const hist = list.slice(0, 5).map(r => {
     const active = r.id === cur?.id;
     const stateTxt = r.status === 'done' ? '完成' : r.status === 'failed' ? '失败' : r.status === 'running' ? '分析中' : '排队中';
-    return `<button type="button" class="coach-history-item ${active ? 'active' : ''}" data-coach-review="${r.id}"><span>${esc(fmtDateTime(r.created_at))}</span><span>${esc(r.model)} · ${esc(COACH_EFFORT_LABEL[r.reasoning_effort] || r.reasoning_effort)}</span><span class="coach-history-state state-${esc(r.status)}">${esc(stateTxt)}</span></button>`;
+    return `<button type="button" class="coach-history-item ${active ? 'active' : ''}" data-coach-review="${r.id}"><span>${esc(fmtDateTime(r.created_at))}</span><span>${esc(r.model)} · ${esc(COACH_EFFORT_LABEL[r.reasoning_effort] || r.reasoning_effort)}${r.used_guide ? ' · <span class="coach-guide-tag">含训练法</span>' : ''}</span><span class="coach-history-state state-${esc(r.status)}">${esc(stateTxt)}</span></button>`;
   }).join('');
   let body = '';
   if (cur) {
@@ -2165,7 +2232,7 @@ function updateCoachResult() {
     if (usage.completion_tokens !== null && usage.completion_tokens !== undefined) parts.push(`输出 ${fmtNum(usage.completion_tokens, 0)}`);
     if (usage.reasoning_tokens !== null && usage.reasoning_tokens !== undefined) parts.push(`其中思考 ${fmtNum(usage.reasoning_tokens, 0)}`);
     if (cur.latency_ms !== null && cur.latency_ms !== undefined) parts.push(`耗时 ${(Number(cur.latency_ms) / 1000).toFixed(1)} 秒`);
-    body = `<div class="coach-result-head"><div><b>AI 复盘报告</b><div class="card-sub">${esc(fmtDateTime(cur.created_at))} · ${esc(cur.model)} · 强度：${esc(eff)} · ${cur.status === 'done' ? '已完成' : cur.status === 'failed' ? '失败' : '进行中'}</div></div><span class="coach-ai-tag">AI 生成</span></div>
+    body = `<div class="coach-result-head"><div><b>AI 复盘报告</b><div class="card-sub">${esc(fmtDateTime(cur.created_at))} · ${esc(cur.model)} · 强度：${esc(eff)} · ${cur.status === 'done' ? '已完成' : cur.status === 'failed' ? '失败' : '进行中'}${cur.used_guide ? ` · 结合训练法：${esc(cur.used_guide.title || '训练法')} v${esc(cur.used_guide.version || '')}` : ''}</div></div><span class="coach-ai-tag">AI 生成</span></div>
       ${coachResultHtml(cur)}
       ${cur.status === 'done' ? `<div class="coach-result-foot">${parts.length ? `本次用量：${esc(parts.join(' · '))}` : ''}<br>AI 生成内容可能有误，关键数字请以原始记录为准。DeepSeek 费用按你调用当时官方峰谷价从你的账户扣除。</div>` : ''}`;
   } else {
@@ -2210,7 +2277,7 @@ async function generateCoachReview() {
   state.coach.busy = true;
   updateCoachGenerateState();
   try {
-    const res = await api('/api/ai/reviews', { method: 'POST', body: { round_id: rid, model: sel.model, effort: sel.effort } });
+    const res = await api('/api/ai/reviews', { method: 'POST', body: { round_id: rid, model: sel.model, effort: sel.effort, guide_id: activeGuideId() } });
     state.coach.reviewId = res.review.id;
     state.coach.busy = false;
     toast(res.deduplicated ? '这一局已有进行中的复盘，已连接到它' : '已提交，DeepSeek 正在分析…');
@@ -2242,9 +2309,9 @@ async function renderCoach() {
   const wrap = $('#view');
   if (!state.coach.reviews) state.coach.reviews = [];
   try {
-    const [cfg, roundsData, guideData] = await Promise.all([api('/api/ai/config'), api('/api/rounds?limit=100'), api('/api/training-guides')]);
+    await ensureCoachGuide();
+    const [cfg, roundsData] = await Promise.all([api('/api/ai/config'), api('/api/rounds?limit=100')]);
     state.coach.config = cfg;
-    state.coach.hasGuide = (guideData.guides || []).length > 0;
     state.coach.rounds = roundsData.rounds || [];
     let rid = Number(state.coach.roundId);
     if (!state.coach.rounds.some(r => Number(r.id) === rid)) {
@@ -2356,7 +2423,7 @@ function coachCompareFactsHtml(p) {
       ${grad?.note ? `<div class="coach-fine">${esc(grad.note)}</div>` : ''}
     </div>
     <div class="coach-fact-block">
-      <h3>每周清单（sA 静态新手清单）</h3>
+      <h3>每周清单</h3>
       ${weeklyHtml}
     </div>
     <div class="coach-fact-block">
@@ -2607,8 +2674,8 @@ function groupReviewTitle(r) {
     const range = c.range_start && c.range_end ? `${c.range_start} 至 ${c.range_end}` : '所选范围';
     return `教练对照 · ${c.guide_title || '训练法'} · ${range}`;
   }
-  if (r.kind === 'period') return `${groupProjectName(r)} · ${PERIOD_LABEL[r.period_type] || ''}复盘 · ${r.scope?.period?.label || r.period_start || ''}`;
-  return `手动对比 · ${(r.scope?.rounds || []).length} 局 · ${groupProjectName(r)}`;
+  if (r.kind === 'period') return `${groupProjectName(r)} · ${PERIOD_LABEL[r.period_type] || ''}复盘 · ${r.scope?.period?.label || r.period_start || ''}${r.used_guide ? ' · 含训练法' : ''}`;
+  return `手动对比 · ${(r.scope?.rounds || []).length} 局 · ${groupProjectName(r)}${r.used_guide ? ' · 含训练法' : ''}`;
 }
 
 function groupReviewStatus(r) {
@@ -2655,7 +2722,7 @@ function groupReportBodyHtml(cur) {
 
 function groupReportCardHtml(cur) {
   if (!cur) return '<div class="coach-empty">暂无对比报告。</div>';
-  return `<div class="coach-result-head"><div><b>${esc(groupReviewTitle(cur))}</b><div class="card-sub">${esc(fmtDateTime(cur.created_at))} · ${esc(cur.model)} · ${esc(COACH_EFFORT_LABEL[cur.reasoning_effort] || cur.reasoning_effort)} · ${esc(groupReviewStatus(cur))}</div></div><span class="coach-ai-tag">AI 生成</span></div>
+  return `<div class="coach-result-head"><div><b>${esc(groupReviewTitle(cur))}</b><div class="card-sub">${esc(fmtDateTime(cur.created_at))} · ${esc(cur.model)} · ${esc(COACH_EFFORT_LABEL[cur.reasoning_effort] || cur.reasoning_effort)} · ${esc(groupReviewStatus(cur))}${cur.used_guide ? ` · 结合训练法：${esc(cur.used_guide.title || '训练法')} v${esc(cur.used_guide.version || '')}` : ''}</div></div><span class="coach-ai-tag">AI 生成</span></div>
     ${groupReportBodyHtml(cur)}
     ${cur.status === 'done' || cur.status === 'failed' ? '<div class="filters" style="margin-top:10px"><button type="button" class="btn small" id="group-regenerate">重新生成这份对比</button><span class="muted small">会再次请求模型并计费；高峰时会确认。</span></div>' : ''}`;
 }
@@ -2690,6 +2757,8 @@ async function startGroupReview(body, count = 1) {
   if (!cfg.configured) throw new Error('请先在“单局复盘”页保存并验证 DeepSeek API Key');
   const sel = cfg.selected || {};
   if (!sel.model) throw new Error('模型列表尚未就绪，请刷新模型列表');
+  await ensureCoachGuide();
+  if (body.kind !== 'coach') body = { ...body, guide_id: activeGuideId() };
   if (!(await confirmGroupBilling(cfg, count))) return null;
   const res = await api('/api/ai/group-reviews', { method: 'POST', body: { ...body, model: sel.model, effort: sel.effort } });
   return res.review;
@@ -2709,7 +2778,7 @@ async function openBatchReviewModal() {
   if (!ids.length) return;
   if (ids.length > 20) { toast('一次最多对比 20 局，请减少选择', 'error'); return; }
   let cfg, all;
-  try { [cfg, all] = await Promise.all([api('/api/ai/config'), api('/api/rounds?limit=500')]); state.coach.config = cfg; }
+  try { await ensureCoachGuide(); [cfg, all] = await Promise.all([api('/api/ai/config'), api('/api/rounds?limit=500')]); state.coach.config = cfg; }
   catch (e) { toast(e.message, 'error'); return; }
   const chosen = ids.map(id => (all.rounds || []).find(r => Number(r.id) === id)).filter(Boolean);
   const groups = {};
@@ -2722,13 +2791,15 @@ async function openBatchReviewModal() {
     <div class="modal-body">
       <div class="path-row" style="flex-wrap:wrap;gap:6px">${groupHtml || '<span class="muted">没有可用的对局</span>'}</div>
       ${unavailable ? `<div class="note-box warn-note">有 ${unavailable} 局已不存在，提交前请重新选择。</div>` : ''}
-      <div class="info-box" style="margin-top:11px">发给 DeepSeek 的只有本机整理的<b>统计与备注</b>：已确认指标、可用的逐杀/声音计时统计、标签备注和配置变化。<b>不上传视频、音频、截图、API Key 或本机路径。</b>手动多选不是随机样本；不同项目的分数不会互相比较。</div>
+      <div class="info-box" style="margin-top:11px">发给 DeepSeek 的是本机整理的<b>统计与备注</b>：已确认指标、可用的逐杀/声音计时统计、标签备注和配置变化；若开启「结合训练法」，还会发送训练法包（含教练原话全文）。<b>不上传视频、音频、截图、API Key 或本机路径。</b>手动多选不是随机样本；不同项目的分数不会互相比较。</div>
+      ${guideToggleHtml(state.coach.guides, state.coach.guideId, state.coach.useGuide, 'batch')}
       ${cfg.configured ? `<div class="coach-recommend" style="margin-top:10px"><b>${esc((cfg.models || []).find(m => m.id === cfg.selected?.model)?.name || cfg.selected?.model)} · ${esc(COACH_EFFORT_LABEL[cfg.selected?.effort] || cfg.selected?.effort)}</b><div class="coach-rec-reason">沿用 AI 复盘页当前选择的模型和推理强度。${cfg.pricing?.current?.is_peak ? '现在是高峰时段，提交前还会再次确认价格。' : '现在不是高峰时段。'}</div></div>` : coachMissingKeyHtml()}
       <div class="modal-foot">${cfg.configured ? `<button type="button" class="btn primary" id="batch-confirm" ${unavailable ? 'disabled' : ''}>开始对比（1 次请求）</button>` : '<button type="button" class="btn primary" id="batch-config">去配置 API Key</button>'}</div>
     </div>
   </div></div>`;
   const close = () => closeModal(false);
   $('[data-batch-close]', root).addEventListener('click', close);
+  bindGuideToggle(root, 'batch', openBatchReviewModal);
   $('#batch-config', root)?.addEventListener('click', () => { state.coach.tab = 'single'; close(); if (location.hash === '#coach') renderView(); else location.hash = 'coach'; });
   $('#batch-confirm', root)?.addEventListener('click', async e => {
     const btn = e.currentTarget; btn.disabled = true; btn.textContent = '正在提交…';
@@ -2759,9 +2830,9 @@ function periodOptionsHtml(options, game) {
 async function renderCoachGroup() {
   const wrap = $('#view');
   try {
-    const [cfg, guideData] = await Promise.all([api('/api/ai/config'), api('/api/training-guides')]);
+    await ensureCoachGuide();
+    const [cfg] = await Promise.all([api('/api/ai/config')]);
     state.coach.config = cfg;
-    state.coach.hasGuide = (guideData.guides || []).length > 0;
     const ws = await loadGroupWorkspace();
     state.projects = state.projects?.length ? state.projects : (await api('/api/projects')).projects || [];
     const periodState = state.coach.period;
@@ -2787,8 +2858,15 @@ async function renderCoachGroup() {
     const projOptions = (state.projects || []).map(p => `<option value="${p.id}">${esc(p.name)} · ${esc(GAME_LABEL[p.game] || p.game)}</option>`).join('');
     const subHtml = subs.length ? subs.map(s => `<span class="period-sub-chip">${esc(s.project_name)} · ${esc(PERIOD_LABEL[s.period_type] || s.period_type)}报 <button type="button" data-unsub="${s.project_id}:${s.period_type}" aria-label="关闭提醒">×</button></span>`).join('') : '<span class="muted small">还没有订阅。默认不提醒。</span>';
     const dueHtml = due.length ? due.map(d => `<div class="period-due-row"><div><b>${esc(d.project_name)} · ${esc(d.label)}</b><div class="card-sub">${d.rounds} 局 / ${d.days} 个活跃日。生成将进行 1 次模型请求。</div></div><button type="button" class="btn small primary" data-due-start="${d.project_id}:${d.period_type}:${esc(d.period_start)}">复盘这个周期</button></div>`).join('') : '<div class="muted small">当前没有到期的周期提醒。</div>';
+    const groupGuideOn = state.coach.hasGuide && state.coach.useGuide;
+    const groupGuideCard = state.coach.hasGuide ? `<section class="card card-pad coach-card">
+        <div class="coach-card-head"><div><h2>结合训练法</h2><div class="card-sub">开启后，「对比 / 周期」会把本机训练法包（含教练原话全文）随所选对局或周期证据一起发给 DeepSeek。教练资料归你所有，点击生成即发送一次；只影响之后生成的报告，不改历史报告。</div></div></div>
+        ${guideToggleHtml(state.coach.guides, state.coach.guideId, state.coach.useGuide, 'coach')}
+        <div class="coach-fine">${groupGuideOn ? '当前已开启：训练法会参与本次对比/周期分析的解读与建议。' : '当前未开启：本次分析只使用对局统计，不发送训练法包。'}</div>
+      </section>` : '';
     wrap.innerHTML = coachTabsHtml() + `<div class="coach-wrap">
       ${!cfg.configured ? `<section class="card card-pad coach-card">${coachMissingKeyHtml()}</section>` : ''}
+      ${groupGuideCard}
       <section class="card card-pad coach-card">
         <div class="coach-card-head"><div><h2>周期提醒</h2><div class="card-sub">按项目订阅日/周/月。只在打开主窗口时检查到期项；<b>不会自动调用模型或扣费</b>，每次生成都要你点击。</div></div></div>
         <div class="filters" style="margin-bottom:8px"><select id="period-sub-project" class="input" aria-label="订阅项目">${projOptions || '<option value="">暂无项目</option>'}</select><select id="period-sub-type" class="input" aria-label="周期"><option value="day">日报</option><option value="week" selected>周报</option><option value="month">月报</option></select><button type="button" class="btn small" id="period-sub-add">开启提醒</button></div>
@@ -2808,6 +2886,7 @@ async function renderCoachGroup() {
       </section>
     </div>`;
     bindCoachTabs();
+    bindGuideToggle($('#view'), 'coach', renderCoachGroup);
     $('#period-sub-add').addEventListener('click', async () => {
       const project_id = Number($('#period-sub-project').value), period_type = $('#period-sub-type').value;
       if (!project_id) return toast('请选择项目', 'error');

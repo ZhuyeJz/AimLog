@@ -2672,6 +2672,148 @@ class CoachComparisonTests(TempDataCase):
             self.assertEqual(service.api_ai_coach_preview(self.conn, {"guide_id": self.GUIDE_ID, "days": "3"})[0], 400)
 
 
+    def test_single_review_can_include_training_guide_and_marks_stale(self):
+        self._configured()
+        ids = self._seed()
+        plain = ai.build_evidence(self.conn, ids["r3"], analyze_audio=False)
+        self.assertNotIn("training_guide", plain)
+        self.assertNotIn("结合教练训练法", ai.build_messages(plain)[0]["content"])
+        ev = ai.build_evidence(self.conn, ids["r3"], analyze_audio=False, guide_id=self.GUIDE_ID)
+        self.assertEqual(ev["schema"], "aimlog.ai_evidence.v3")
+        self.assertEqual(ev["training_guide"]["id"], self.GUIDE_ID)
+        self.assertEqual(ev["training_guide"]["source_notes"][0]["text"], "先看清目标，再移动；停稳后再点。")
+        self.assertTrue(ev["training_guide_fingerprint"])
+        dumped = ai.evidence_json(ev)
+        self.assertIn("测试教练训练法", dumped)
+        self.assertNotIn(self.KEY, dumped)
+        self.assertNotIn(str(paths.get_data_dir()), dumped)
+        msgs = ai.build_messages(ev)
+        self.assertIn("结合教练训练法", msgs[0]["content"])
+        self.assertIn("先看清目标，再移动", msgs[1]["content"])
+        self.assertIn("数据看不出的动作原则", msgs[1]["content"])
+        self.assertNotIn("数据看不出的动作原则", ai.build_messages(plain)[1]["content"])
+        with self.assertRaises(ai.AIError) as cm:
+            ai.build_evidence(self.conn, ids["r3"], analyze_audio=False, guide_id="missing-guide")
+        self.assertEqual(cm.exception.code, "no_guide")
+        good = json.dumps({
+            "summary": "结合教练原话，这一局先停稳再确认。",
+            "strengths": [], "issues": [{"title": "点前确认", "severity": "medium", "evidence": "本局线索有限", "cause": "可能", "fix": "按教练原话停稳再看一眼再点"}],
+            "drills": [{"name": "停稳确认", "how": "按训练法练习", "metric": "命中率"}], "data_limits": ["本局数据看不出动作原则"],
+        }, ensure_ascii=False)
+        calls = []
+
+        def fake_chat(_key, messages, _model, _effort):
+            calls.append(messages)
+            return {"content": good, "finish_reason": "stop", "model": "deepseek-flash",
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15, "reasoning_tokens": 2}}
+
+        with mock.patch.object(ai, "_chat_completion", side_effect=fake_chat):
+            st, p = ai.create_review(self.conn, ids["r3"], "deepseek-flash", "high", guide_id=self.GUIDE_ID, start_thread=False)
+            self.assertEqual(st, 202)
+            rvid = p["review"]["id"]
+            self.assertEqual(p["review"]["used_guide"]["id"], self.GUIDE_ID)
+            self.assertEqual(p["review"]["prompt_version"], ai.GUIDE_PROMPT_VERSION)
+            st2, p2 = ai.create_review(self.conn, ids["r3"], "deepseek-flash", "high", guide_id=self.GUIDE_ID, start_thread=False)
+            self.assertEqual(st2, 200)
+            self.assertTrue(p2["deduplicated"])
+            with self.assertRaises(ai.AIError) as cm2:
+                ai.create_review(self.conn, ids["r3"], "deepseek-flash", "high", start_thread=False)
+            self.assertEqual(cm2.exception.code, "conflict")
+            ai.run_review(rvid)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("结合教练训练法", calls[0][0]["content"])
+        self.assertIn("先看清目标，再移动", calls[0][1]["content"])
+        d = ai.get_review(self.conn, rvid)
+        self.assertEqual(d["status"], "done")
+        self.assertFalse(d["stale"])
+        self.assertEqual(d["used_guide"]["title"], "测试教练训练法")
+        # 改训练法包后，旧报告只标 stale，不自动重调。
+        self._install_guide(version="test-2")
+        stale = ai.get_review(self.conn, rvid)
+        self.assertTrue(stale["stale"])
+        self.assertIn("训练法包", "；".join(stale["stale_reasons"]))
+        # 不带训练法的复盘保持原 prompt version 与 stale 口径。
+        with mock.patch.object(ai, "_chat_completion", side_effect=fake_chat):
+            _, p3 = ai.create_review(self.conn, ids["r1"], "deepseek-flash", "high", start_thread=False)
+            ai.run_review(p3["review"]["id"])
+        d3 = ai.get_review(self.conn, p3["review"]["id"])
+        self.assertEqual(d3["prompt_version"], ai.PROMPT_VERSION)
+        self.assertIsNone(d3["used_guide"])
+        self.assertFalse(d3["stale"])
+        with mock.patch.object(ai, "create_review", return_value=(202, {"review": {"id": 999}})) as call:
+            status, _ = service.api_ai_reviews_create(self.conn, {
+                "round_id": ids["r2"], "model": "deepseek-flash", "effort": "high", "guide_id": self.GUIDE_ID,
+            })
+        self.assertEqual(status, 202)
+        self.assertEqual(call.call_args.kwargs.get("guide_id"), self.GUIDE_ID)
+
+    def test_group_reviews_can_include_guide_for_selected_and_period(self):
+        self._configured()
+        ids = self._seed()
+        good = json.dumps({
+            "summary": "结合训练法，本组先保持停稳确认。",
+            "findings": [{"kind": "pattern", "title": "确认不足的线索", "evidence": "按已导入统计", "interpretation": "可能", "confidence": "low"}],
+            "actions": [{"name": "按训练法练", "how": "下一次按教练原话做", "metric": "命中率"}],
+            "data_limits": ["样本少，动作原则无法核验"],
+        }, ensure_ascii=False)
+        calls = []
+
+        def fake_chat(_key, messages, _model, _effort):
+            calls.append(messages)
+            return {"content": good, "finish_reason": "stop", "model": "deepseek-flash", "usage": {}}
+
+        st, gp = group_ai.create_group_review(self.conn, {
+            "kind": "selected", "round_ids": [ids["r1"], ids["r2"]], "guide_id": self.GUIDE_ID,
+            "model": "deepseek-flash", "effort": "high",
+        }, start_thread=False)
+        self.assertEqual(st, 202)
+        gid_report = gp["review"]["id"]
+        self.assertEqual(gp["review"]["used_guide"]["id"], self.GUIDE_ID)
+        self.assertEqual(gp["review"]["scope"]["guide"]["title"], "测试教练训练法")
+        row = self.conn.execute("SELECT prompt_version, evidence_version FROM ai_group_reviews WHERE id = ?", (gid_report,)).fetchone()
+        self.assertEqual(row["prompt_version"], group_ai.GROUP_GUIDE_PROMPT_VERSION)
+        self.assertEqual(row["evidence_version"], group_ai.GROUP_EVIDENCE_VERSION)
+        # 同范围不带训练法是另一份任务，不互相去重。
+        st2, p2 = group_ai.create_group_review(self.conn, {
+            "kind": "selected", "round_ids": [ids["r1"], ids["r2"]], "model": "deepseek-flash", "effort": "high",
+        }, start_thread=False)
+        self.assertEqual(st2, 202)
+        plain_id = p2["review"]["id"]
+        self.assertNotEqual(plain_id, gid_report)
+        self.assertIsNone(p2["review"]["used_guide"])
+        p9000 = self.conn.execute("SELECT id FROM projects WHERE name = ?", (self.P9000,)).fetchone()["id"]
+        st3, pr = group_ai.create_group_review(self.conn, {
+            "kind": "period", "project_id": p9000, "period_type": "day", "period_start": "2026-12-23",
+            "guide_id": self.GUIDE_ID, "model": "deepseek-flash", "effort": "high",
+        }, start_thread=False)
+        self.assertEqual(st3, 202)
+        period_id = pr["review"]["id"]
+        self.assertEqual(pr["review"]["used_guide"]["id"], self.GUIDE_ID)
+        self.assertEqual(pr["review"]["scope"]["guide"]["version"], "test-1")
+        with mock.patch.object(ai, "_chat_completion", side_effect=fake_chat):
+            group_ai.run_group_review(gid_report)
+            group_ai.run_group_review(plain_id)
+            group_ai.run_group_review(period_id)
+        self.assertEqual(len(calls), 3)
+        guide_call = next(c for c in calls if "结合教练训练法" in c[0]["content"])
+        plain_call = next(c for c in calls if "结合教练训练法" not in c[0]["content"])
+        self.assertIn("测试教练训练法", guide_call[1]["content"])
+        self.assertIn("先看清目标，再移动", guide_call[1]["content"])
+        self.assertNotIn("测试教练训练法", plain_call[1]["content"])
+        gd = group_ai.get_group_review(self.conn, gid_report)
+        self.assertEqual(gd["status"], "done")
+        self.assertFalse(gd["stale"])
+        self.assertEqual(gd["used_guide"]["id"], self.GUIDE_ID)
+        pd = group_ai.get_group_review(self.conn, plain_id)
+        self.assertFalse(pd["stale"])
+        self.assertIsNone(pd["used_guide"])
+        # 修改训练法包后，带训练法的报告 stale；普通对比不受影响。
+        self._install_guide(version="test-2")
+        self.assertTrue(group_ai.get_group_review(self.conn, gid_report)["stale"])
+        self.assertTrue(group_ai.get_group_review(self.conn, period_id)["stale"])
+        self.assertFalse(group_ai.get_group_review(self.conn, plain_id)["stale"])
+
+
 class QuitClosesUiTests(unittest.TestCase):
     """退出 AimLog 不能把连不上本地服务的 Edge 壳留在桌面上。"""
 

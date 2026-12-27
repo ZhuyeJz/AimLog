@@ -5,7 +5,7 @@
 )
 $ErrorActionPreference = 'Stop'
 $source = $PSScriptRoot
-$version = '0.6.2'
+$version = '0.6.3'
 
 # Ask any running AimLog instance to exit before replacing its files.
 try {

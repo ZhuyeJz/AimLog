@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DESKTOP = ROOT / "桌面端"
-VERSION = "0.6.2"
+VERSION = "0.6.3"
 SLUG = f"瞄准日志-{VERSION}-Windows64位"
 RUNTIME_ZIP = ROOT / "运行时" / "Python3.13.7嵌入式运行时.zip"
 
@@ -91,7 +91,7 @@ def build() -> None:
         "sha256": digest,
         "released_at": time.strftime("%Y-%m-%d"),
         "min_os": "Windows 10 / 11 x64",
-        "notes": "0.6.2：训练主页可直接看到本机训练法里的任务与进度：每日处方按今日已导入记录显示各段累计局数，每周清单按本周已导入记录显示每个项目的局数进度，放在「本周训练计划」里；未匹配只表示本地还没有对应项目。只在检测到本机训练法包时显示，不改动或复制记录。保留 0.6.1 的录制修复，以及每日最佳走势、额外长期保留、Raw Input 等功能。",
+        "notes": "0.6.3：AI 复盘可结合本机训练法——单局复盘、手动对比和周期复盘新增「结合训练法」开关（默认开启），开启后会把本机训练法包（含教练原话原文）随证据发给 DeepSeek，按教练要求点评并给出下一步；关闭时保持原有纯数据复盘。教练资料仍只在本机，不随安装包分发。保留 0.6.2 的训练主页每日计划/每周清单进度投影及此前全部功能。",
     }
     (releases / "版本清单.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 
