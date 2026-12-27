@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 from . import 分析 as analytics, 录制 as capture, 数据库 as db, 数据迁移 as datamove, 导入 as importer, 文字识别 as ocr, 路径 as paths, 录像保留 as retention, 时间工具 as timeutil, AI复盘 as ai, 对比复盘 as group_ai, 局内表现 as performance, 训练法 as guides, 动作分析 as action, 教练对照 as coach
 
-APP_VERSION = "0.6.1"
+APP_VERSION = "0.6.2"
 DEFAULT_PORT = 52731
 _quit_callback: Callable[[], None] | None = None
 _server_ref: "AimLogHTTPServer | None" = None
@@ -386,7 +386,13 @@ def api_plan_delete(conn: sqlite3.Connection, pid: int) -> tuple[int, dict]:
 
 def api_training_guides(conn: sqlite3.Connection, q: dict) -> tuple[int, dict]:
     items, problems = guides.discover_guides()
-    return 200, {"ok": True, "guides": [guides.guide_summary(g) for g in items], "problems": problems}
+    return 200, {
+        "ok": True,
+        "guides": [guides.guide_summary(g) for g in items],
+        "problems": problems,
+        # 训练主页的任务投影（只读）：每日处方的今日进度 + 每周清单的本周进度。
+        "home": [guides.home_tasks(conn, g) for g in items],
+    }
 
 
 def api_training_guide_detail(conn: sqlite3.Connection, guide_id: str) -> tuple[int, dict]:

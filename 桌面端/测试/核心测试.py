@@ -950,6 +950,202 @@ class TrainingGuideTests(TempDataCase):
         self.assertEqual(self.conn.execute("PRAGMA foreign_key_check").fetchall(), [])
 
 
+class TrainingGuideHomeTests(TempDataCase):
+    """训练主页任务投影：每日处方按今日、每周清单按自然周；只读派生，不写 goals/plans。"""
+
+    GUIDE_ID = "home-guide"
+    P_DAILY = "Gridshot Ultimate (60 sec)"
+    P_SECOND = "smoothbot Voltaic"
+    P_W1 = "清单项目一"
+    P_W2 = "清单项目二"
+    P_W3 = "清单项目三"
+
+    def _pack(self):
+        return {
+            "schema": guides.GUIDE_SCHEMA,
+            "id": self.GUIDE_ID,
+            "version": "home-1",
+            "title": "主页任务测试训练法",
+            "tasks": [
+                {"key": "gridshot", "label": "gridshot", "game": "kovaaks", "aliases": [self.P_DAILY], "description": "近目标"},
+                {"key": "w4ts", "label": "smoothbot", "game": "kovaaks", "aliases": [self.P_SECOND], "description": "一次定位"},
+            ],
+            "routine": [{
+                "title": "每日练习",
+                "subtitle": "按原文顺序做。",
+                "steps": [
+                    {"kind": "rounds", "task": "gridshot", "count": 2, "note": "先确认"},
+                    {"kind": "rest", "text": "休息 5–10 分钟"},
+                    {"kind": "rounds", "task": "gridshot", "count": 2, "note": "继续确认"},
+                    {"kind": "rest", "text": "休息 5–10 分钟"},
+                    {"kind": "rounds", "task": "w4ts", "count": 3},
+                ],
+            }, {
+                "title": "每周一次",
+                "steps": [{"kind": "text", "text": "每周清单见下。"}],
+            }],
+            "weekly": {
+                "title": "每周一次 · 通用清单",
+                "playlist": "示例训练计划",
+                "note": "按已导入记录统计。",
+                "items": [
+                    {"key": "w1", "label": "清单项目一", "game": "kovaaks", "aliases": [self.P_W1], "count": 3},
+                    {"key": "w2", "label": "清单项目二", "game": "kovaaks", "aliases": [self.P_W2], "count": 3},
+                    {"key": "w3", "label": "清单项目三", "game": "kovaaks", "aliases": [self.P_W3], "count": 3},
+                    {"key": "w4", "label": "清单项目四", "game": "kovaaks", "aliases": ["清单项目四"], "count": 3},
+                ],
+            },
+            "review": {"title": "练完回看", "steps": ["选一局"]},
+            "limits": ["仅作测试。"],
+            "sources": ["测试资料"],
+        }
+
+    def _install(self, filename="主页任务.json"):
+        root = paths.get_data_dir() / guides.GUIDE_DIRNAME
+        root.mkdir(parents=True, exist_ok=True)
+        (root / filename).write_text(json.dumps(self._pack(), ensure_ascii=False), encoding="utf-8")
+
+    def _rows(self, project, ended, n=1, *, game="kovaaks", prefix="r"):
+        return [self.add_round(f"{prefix}-{project}-{ended}-{i}", game=game, project=project, ended=ended, video=False) for i in range(n)]
+
+    def test_daily_routine_tracks_today_and_cumulative_steps(self):
+        guide = guides.validate_pack(self._pack())
+        today = date(2026, 12, 27)
+        self._rows(self.P_DAILY, "2026-12-27T09:00:00+08:00", 2, prefix="today")
+        self._rows(self.P_DAILY, "2026-12-26T09:00:00+08:00", 1, prefix="yesterday")
+        self._rows(self.P_SECOND, "2026-12-27T10:00:00+08:00", 3, prefix="today")
+        self._rows("其他示例项目", "2026-12-27T11:00:00+08:00", 1, prefix="decoy")
+        self._rows(self.P_DAILY, "2026-12-27T12:00:00+08:00", 1, game="aimlabs", prefix="othergame")
+        counts_before = {
+            table: self.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in ("projects", "goals", "plans", "training_reflections")
+        }
+
+        home = guides.home_tasks(self.conn, guide, today)
+        self.assertEqual(home["guide_id"], self.GUIDE_ID)
+        self.assertEqual(home["version"], "home-1")
+        self.assertEqual((home["today"], home["week_start"], home["week_end"]), ("2026-12-27", "2026-12-21", "2026-12-27"))
+        self.assertEqual(len(home["routine"]), 1)  # 只有含 rounds 的每日处方；纯文字块不当作每日任务
+        block = home["routine"][0]
+        self.assertEqual(block["title"], "每日练习")
+        self.assertEqual(block["subtitle"], "按原文顺序做。")
+        self.assertTrue(block["has_rounds"])
+        tasks = {t["task"]: t for t in block["tasks"]}
+        self.assertEqual(set(tasks), {"gridshot", "w4ts"})
+        self.assertEqual(
+            {k: tasks["gridshot"][k] for k in ("label", "target", "today_rounds", "week_rounds", "project_found", "done_today", "progress_today")},
+            {"label": "gridshot", "target": 4, "today_rounds": 2, "week_rounds": 3, "project_found": True, "done_today": False, "progress_today": 50.0},
+        )
+        self.assertEqual(
+            {k: tasks["w4ts"][k] for k in ("target", "today_rounds", "week_rounds", "project_found", "done_today", "progress_today")},
+            {"target": 3, "today_rounds": 3, "week_rounds": 3, "project_found": True, "done_today": True, "progress_today": 100.0},
+        )
+        self.assertEqual((block["rounds_today"], block["rounds_target"], block["tasks_done"], block["tasks_total"], block["done_today"]), (5, 7, 1, 2, False))
+
+        self.assertEqual([s["kind"] for s in block["steps"]], ["rounds", "rest", "rounds", "rest", "rounds"])
+        first, rest1, second, rest2, third = block["steps"]
+        self.assertEqual((first["label"], first["count"], first["note"], first["cumulative_target"], first["today_rounds"], first["project_found"], first["done"], first["progress"]), ("gridshot", 2, "先确认", 2, 2, True, True, 100.0))
+        self.assertEqual((rest1["text"], rest2["text"]), ("休息 5–10 分钟", "休息 5–10 分钟"))
+        self.assertEqual((second["cumulative_target"], second["today_rounds"], second["done"], second["progress"]), (4, 2, False, 50.0))
+        self.assertEqual((third["label"], third["count"], third["cumulative_target"], third["today_rounds"], third["done"]), ("smoothbot", 3, 3, 3, True))
+
+        # 只读：投影本身不创建目标、计划、复盘或项目。
+        counts_after = {
+            table: self.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in counts_before
+        }
+        self.assertEqual(counts_before, counts_after)
+
+        # 再补 2 局今日 gridshot：两段各 20 累计都达标，整份每日处方完成。
+        self._rows(self.P_DAILY, "2026-12-27T13:00:00+08:00", 2, prefix="extra")
+        home2 = guides.home_tasks(self.conn, guide, today)
+        block2 = home2["routine"][0]
+        grid2 = next(t for t in block2["tasks"] if t["task"] == "gridshot")
+        self.assertEqual((grid2["today_rounds"], grid2["week_rounds"], grid2["done_today"], grid2["progress_today"]), (4, 5, True, 100.0))
+        self.assertEqual((block2["rounds_today"], block2["tasks_done"], block2["done_today"]), (7, 2, True))
+        self.assertEqual([s["done"] for s in block2["steps"] if s["kind"] == "rounds"], [True, True, True])
+        # 次日：今日进度归零，本周仍累计。
+        next_day = guides.home_tasks(self.conn, guide, date(2026, 12, 28))
+        self.assertEqual(next_day["routine"][0]["rounds_today"], 0)
+        self.assertEqual(next_day["routine"][0]["tasks_done"], 0)
+        self.assertEqual({t["task"]: t["week_rounds"] for t in next_day["routine"][0]["tasks"]}, {"gridshot": 0, "w4ts": 0})
+        self.assertEqual({t["task"]: t["today_rounds"] for t in next_day["routine"][0]["tasks"]}, {"gridshot": 0, "w4ts": 0})
+
+    def test_weekly_checklist_uses_current_week_and_caps_done(self):
+        guide = guides.validate_pack(self._pack())
+        today = date(2026, 12, 27)  # 周日；本周一为 12-21
+        self._rows(self.P_W1, "2026-12-21T10:00:00+08:00", 2, prefix="mon")
+        self._rows(self.P_W1, "2026-12-27T10:00:00+08:00", 1, prefix="sun")
+        self._rows(self.P_W1, "2026-12-20T10:00:00+08:00", 1, prefix="prevweek")  # 上周日不计入本周
+        self._rows(self.P_W2, "2026-12-27T11:00:00+08:00", 2, prefix="sun")
+        self._rows(self.P_W3, "2026-12-25T11:00:00+08:00", 4, prefix="fri")
+
+        home = guides.home_tasks(self.conn, guide, today)
+        weekly = home["weekly"]
+        self.assertEqual((weekly["title"], weekly["playlist"], weekly["note"]), ("每周一次 · 通用清单", "示例训练计划", "按已导入记录统计。"))
+        items = {it["key"]: it for it in weekly["items"]}
+        self.assertEqual(list(items), ["w1", "w2", "w3", "w4"])
+        self.assertEqual(
+            {k: items["w1"][k] for k in ("label", "target", "rounds", "done", "project_found", "completed", "progress")},
+            {"label": "清单项目一", "target": 3, "rounds": 3, "done": 3, "project_found": True, "completed": True, "progress": 100.0},
+        )
+        self.assertEqual((items["w2"]["rounds"], items["w2"]["done"], items["w2"]["completed"], items["w2"]["progress"]), (2, 2, False, 66.7))
+        self.assertEqual((items["w3"]["rounds"], items["w3"]["done"], items["w3"]["completed"], items["w3"]["progress"]), (4, 3, True, 100.0))
+        self.assertEqual((items["w4"]["rounds"], items["w4"]["done"], items["w4"]["completed"], items["w4"]["project_found"]), (0, 0, False, False))
+        self.assertEqual((weekly["items_done"], weekly["items_total"], weekly["rounds_done"], weekly["rounds_target"], weekly["all_completed"]), (2, 4, 8, 12, False))
+
+        # 新的一周（周一 12-28）清零；项目仍匹配，只是本周没有记录。
+        nxt = guides.home_tasks(self.conn, guide, date(2026, 12, 28))["weekly"]
+        self.assertEqual((nxt["items_done"], nxt["rounds_done"]), (0, 0))
+        self.assertTrue(all(it["rounds"] == 0 and not it["completed"] for it in nxt["items"]))
+        self.assertEqual({it["key"]: it["project_found"] for it in nxt["items"]}, {"w1": True, "w2": True, "w3": True, "w4": False})
+        # 上周（12-14 至 12-20）只包含 12-20 的那一局。
+        prev = guides.home_tasks(self.conn, guide, date(2026, 12, 20))
+        self.assertEqual((prev["week_start"], prev["week_end"]), ("2026-12-14", "2026-12-20"))
+        self.assertEqual({it["key"]: it["rounds"] for it in prev["weekly"]["items"]}, {"w1": 1, "w2": 0, "w3": 0, "w4": 0})
+        self.assertEqual(prev["weekly"]["rounds_done"], 1)
+        self.assertEqual(prev["routine"][0]["rounds_today"], 0)
+
+    def test_api_home_projection_is_read_only_and_absent_without_guide(self):
+        status, empty = service.api_training_guides(self.conn, {})
+        self.assertEqual(status, 200)
+        self.assertEqual((empty["guides"], empty["home"], empty["problems"]), ([], [], []))
+        self._install()
+        today = timeutil.now_local().date().isoformat()
+        self._rows(self.P_DAILY, f"{today}T10:00:00+08:00", 2, prefix="api")
+        self._rows(self.P_W1, f"{today}T10:05:00+08:00", 1, prefix="api")
+        projects_before = self.conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
+
+        status, listing = service.api_training_guides(self.conn, {})
+        self.assertEqual(status, 200)
+        self.assertEqual([g["id"] for g in listing["guides"]], [self.GUIDE_ID])
+        self.assertEqual(listing["problems"], [])
+        self.assertEqual(len(listing["home"]), 1)
+        home = listing["home"][0]
+        self.assertEqual((home["guide_id"], home["today"]), (self.GUIDE_ID, today))
+        self.assertEqual({t["task"]: t["today_rounds"] for t in home["routine"][0]["tasks"]}, {"gridshot": 2, "w4ts": 0})
+        self.assertEqual({it["key"]: it["rounds"] for it in home["weekly"]["items"]}, {"w1": 1, "w2": 0, "w3": 0, "w4": 0})
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0], projects_before)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM goals").fetchone()[0], 0)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM plans").fetchone()[0], 0)
+        self.assertNotIn(str(paths.get_data_dir()), json.dumps(listing, ensure_ascii=False))
+
+    def test_home_js_wires_daily_and_weekly_guides(self):
+        root = Path(__file__).resolve().parents[1]
+        js = (root / "界面资源" / "界面.js").read_text(encoding="utf-8")
+        css = (root / "界面资源" / "样式.css").read_text(encoding="utf-8")
+        self.assertIn("function guideDailyPlanHtml(home)", js)
+        self.assertIn("function guideWeeklyPlanHtml(home)", js)
+        self.assertIn("const dailyPlanHtml = homeList.map(guideDailyPlanHtml)", js)
+        self.assertIn("const guidePlanHtml = homeList.map(guideWeeklyPlanHtml)", js)
+        self.assertEqual(js.count("${guidePlanHtml}"), 1)
+        self.assertEqual(js.count("${dailyPlanHtml}"), 1)
+        self.assertIn("今日训练计划", js)
+        self.assertIn("训练法 · 每周", js)
+        self.assertIn(".daily-plan {", css)
+        self.assertIn(".guide-plan-card {", css)
+
+
 class TrainingGuideDistributionTests(unittest.TestCase):
     def test_release_builder_excludes_private_guides(self):
         import importlib.util
@@ -2218,7 +2414,7 @@ class CoachComparisonTests(TempDataCase):
                 {"key": "w4ts", "label": "smoothbot Voltaic", "game": "kovaaks", "aliases": [self.PW4TS]},
             ],
             "routine": [{
-                "title": "睡醒练习",
+                "title": "每日练习",
                 "steps": [
                     {"kind": "rounds", "task": "gridshot", "count": 3, "note": "先确认"},
                     {"kind": "rest", "text": "休息 5–10 分钟"},
@@ -2323,7 +2519,7 @@ class CoachComparisonTests(TempDataCase):
         self.assertEqual(ev["scope"]["range_end"], "2026-12-27")
         self.assertEqual(info["range_start"], "2026-12-01")
         self.assertEqual([x["coach_point"] for x in ev["checklist"]], [
-            "处方·睡醒练习", "每周清单·每周一次 · 每周清单", "毕业参考",
+            "处方·每日练习", "每周清单·每周一次 · 每周清单", "毕业参考",
             "原则·先判断，再移动", "原则·练完，选两段录像再看", "设置与阶段边界",
         ])
         s = ev["facts"]["summary"]
@@ -2415,7 +2611,7 @@ class CoachComparisonTests(TempDataCase):
             payload = {
                 "summary": "按已导入记录，训练量不足；动作原则缺少可核验证据。",
                 "checks": [
-                    {"coach_point": "处方·睡醒练习", "verdict": "missing",
+                    {"coach_point": "处方·每日练习", "verdict": "missing",
                      "evidence": "按已导入记录，12/23 仅 gridshot 3 局、smoothbot 0 局，未达到 3+2 局。", "next": "下次按处方补齐两个项目。"},
                     {"coach_point": "原则·先判断，再移动", "verdict": "unclear",
                      "evidence": "没有目标坐标或动作证据，AimLog 也没有相关复盘记录。", "next": ""},
@@ -2443,7 +2639,7 @@ class CoachComparisonTests(TempDataCase):
             self.assertFalse(got["stale"])
             checks = {x["coach_point"]: x for x in got["result"]["checks"]}
             self.assertEqual(len(checks), 6)
-            self.assertEqual(checks["处方·睡醒练习"]["verdict"], "missing")
+            self.assertEqual(checks["处方·每日练习"]["verdict"], "missing")
             self.assertEqual(checks["原则·先判断，再移动"]["verdict"], "unclear")
             self.assertEqual(checks["每周清单·每周一次 · 每周清单"]["verdict"], "unclear")
             self.assertIn("没有返回这一项", checks["毕业参考"]["evidence"])

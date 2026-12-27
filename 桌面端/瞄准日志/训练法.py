@@ -374,6 +374,155 @@ def matched_tasks(conn: sqlite3.Connection, guide: dict[str, Any], today: str | 
     return out
 
 
+def _guide_project_ids(projects: list[sqlite3.Row], game: str, aliases: list[str]) -> list[int]:
+    """Only exact (normalized) full project names in the same game count as a match."""
+    wanted = {normalize_project_name(a) for a in aliases}
+    return [int(p["id"]) for p in projects if p["game"] == game and normalize_project_name(p["name"]) in wanted]
+
+
+def _count_rounds(conn: sqlite3.Connection, project_ids: list[int], start: str, end: str) -> int:
+    if not project_ids:
+        return 0
+    marks = ",".join("?" for _ in project_ids)
+    row = conn.execute(
+        f"SELECT COUNT(*) AS n FROM rounds WHERE project_id IN ({marks}) AND local_date >= ? AND local_date <= ?",
+        [*project_ids, start, end],
+    ).fetchone()
+    return int(row["n"] or 0)
+
+
+def home_tasks(conn: sqlite3.Connection, guide: dict[str, Any], today: date | str | None = None) -> dict[str, Any]:
+    """Project a guide's practice tasks onto the training home page.
+
+    Read-only: nothing is written to goals/plans/rounds and no project is created.
+
+    * Routine blocks that contain ``rounds`` steps are counted for **today** (local
+      natural day); each step also carries the cumulative target up to that step.
+    * The weekly checklist is counted for the current natural week (Mon–Sun).
+
+    Counts use all imported rounds of exactly matched projects, the same basis as
+    the guide's task counts and the weekly plans shown on the training page.
+    """
+    if today is None:
+        today = timeutil.now_local().date()
+    elif isinstance(today, str):
+        today = date.fromisoformat(today)
+    week_s, week_e = timeutil.week_bounds(today)
+    today_s, week_s_s, week_e_s = today.isoformat(), week_s.isoformat(), week_e.isoformat()
+    projects = conn.execute("SELECT id, game, name FROM projects ORDER BY id").fetchall()
+    tasks_meta = {t["key"]: t for t in guide["tasks"]}
+
+    routine_blocks: list[dict[str, Any]] = []
+    for block in guide["routine"]:
+        expected: dict[str, int] = {}
+        steps: list[dict[str, Any]] = []
+        for step in block["steps"]:
+            if step["kind"] == "rounds":
+                key = step["task"]
+                count = int(step.get("count") or 1)
+                expected[key] = expected.get(key, 0) + count
+                steps.append({
+                    "kind": "rounds",
+                    "task": key,
+                    "label": tasks_meta.get(key, {}).get("label", key),
+                    "count": count,
+                    "note": step.get("note", ""),
+                })
+            else:
+                steps.append({"kind": step["kind"], "text": step.get("text", "")})
+        if not expected:
+            # Text-only blocks (for example the weekly checklist intro) are not daily tasks.
+            continue
+        task_rows: list[dict[str, Any]] = []
+        for task in guide["tasks"]:
+            key = task["key"]
+            if key not in expected:
+                continue
+            pids = _guide_project_ids(projects, task["game"], task["aliases"])
+            today_rounds = _count_rounds(conn, pids, today_s, today_s)
+            week_rounds = _count_rounds(conn, pids, week_s_s, week_e_s)
+            target = expected[key]
+            task_rows.append({
+                "task": key,
+                "label": task["label"],
+                "game": task["game"],
+                "target": target,
+                "today_rounds": today_rounds,
+                "week_rounds": week_rounds,
+                "project_found": bool(pids),
+                "done_today": today_rounds >= target,
+                "progress_today": round(min(100.0, today_rounds / target * 100.0), 1) if target else 0.0,
+            })
+        by_task = {t["task"]: t for t in task_rows}
+        cumulative: dict[str, int] = {}
+        for step in steps:
+            if step["kind"] != "rounds":
+                continue
+            key = step["task"]
+            cumulative[key] = cumulative.get(key, 0) + step["count"]
+            task_row = by_task.get(key, {})
+            today_rounds = task_row.get("today_rounds", 0)
+            step["cumulative_target"] = cumulative[key]
+            step["today_rounds"] = today_rounds
+            step["project_found"] = task_row.get("project_found", False)
+            step["done"] = today_rounds >= cumulative[key]
+            step["progress"] = round(min(100.0, today_rounds / cumulative[key] * 100.0), 1) if cumulative[key] else 0.0
+        routine_blocks.append({
+            "title": block["title"],
+            "subtitle": block.get("subtitle", ""),
+            "steps": steps,
+            "tasks": task_rows,
+            "has_rounds": True,
+            "rounds_today": sum(t["today_rounds"] for t in task_rows),
+            "rounds_target": sum(t["target"] for t in task_rows),
+            "tasks_done": sum(1 for t in task_rows if t["done_today"]),
+            "tasks_total": len(task_rows),
+            "done_today": bool(task_rows) and all(t["done_today"] for t in task_rows),
+        })
+
+    weekly_out: dict[str, Any] | None = None
+    weekly = guide.get("weekly")
+    if weekly:
+        items: list[dict[str, Any]] = []
+        for item in weekly["items"]:
+            pids = _guide_project_ids(projects, item["game"], item["aliases"])
+            rounds = _count_rounds(conn, pids, week_s_s, week_e_s)
+            target = int(item["count"])
+            done = min(rounds, target)
+            items.append({
+                "key": item["key"],
+                "label": item["label"],
+                "game": item["game"],
+                "target": target,
+                "rounds": rounds,
+                "done": done,
+                "project_found": bool(pids),
+                "completed": rounds >= target,
+                "progress": round(min(100.0, rounds / target * 100.0), 1) if target else 0.0,
+            })
+        weekly_out = {
+            "title": weekly.get("title") or "每周清单",
+            "playlist": weekly.get("playlist") or "",
+            "note": weekly.get("note") or "",
+            "items": items,
+            "items_done": sum(1 for i in items if i["completed"]),
+            "items_total": len(items),
+            "rounds_done": sum(i["done"] for i in items),
+            "rounds_target": sum(i["target"] for i in items),
+            "all_completed": bool(items) and all(i["completed"] for i in items),
+        }
+    return {
+        "guide_id": guide["id"],
+        "title": guide["title"],
+        "version": guide["version"],
+        "today": today_s,
+        "week_start": week_s_s,
+        "week_end": week_e_s,
+        "routine": routine_blocks,
+        "weekly": weekly_out,
+    }
+
+
 def _round_video_ready(row: sqlite3.Row) -> bool:
     rel = row["video_path"]
     if row["video_state"] != "available" or not rel:

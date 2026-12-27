@@ -1177,6 +1177,70 @@ async function renderTrainingGuide(id) {
   });
 }
 
+/* 训练法任务投到训练主页：每日处方（今日进度）与每周清单（本周进度）。只读派生，不写 goals/plans。 */
+function guideDailyPlanHtml(home) {
+  const blocks = (home.routine || []).filter(b => b.has_rounds);
+  if (!blocks.length) return '';
+  return blocks.map(block => {
+    let n = 0;
+    const steps = block.steps.map(s => {
+      n += 1;
+      const no = `<span class="daily-step-no">${String(n).padStart(2, '0')}</span>`;
+      if (s.kind === 'rounds') {
+        const pct = Math.max(0, Math.min(100, s.progress || 0)).toFixed(0);
+        const stateText = s.done ? '今日已达标' : (s.project_found === false ? '本地未匹配' : '今日进行中');
+        return `<div class="daily-step daily-step-round${s.done ? ' done' : ''}">
+          <div class="daily-step-head">${no}<span class="daily-step-state">${stateText}</span></div>
+          <div class="daily-step-task"><span>${esc(s.label)}</span><b>× ${s.count}</b></div>
+          ${s.note ? `<p class="daily-step-note">${esc(s.note)}</p>` : ''}
+          <div class="daily-step-progress"><div class="progress ${s.done ? 'good' : ''}"><i style="width:${pct}%"></i></div><span>今日累计 ${s.today_rounds} / ${s.cumulative_target} 局</span></div>
+        </div>`;
+      }
+      if (s.kind === 'rest') return `<div class="daily-step daily-step-rest">${no}<span>${esc(s.text)}</span></div>`;
+      return `<div class="daily-step daily-step-text">${no}<p>${esc(s.text)}</p></div>`;
+    }).join('');
+    const status = block.done_today ? '今日处方已达标' : `今日 ${block.tasks_done} / ${block.tasks_total} 项达标`;
+    return `<section class="card card-pad daily-plan" aria-label="今日训练计划">
+      <div class="daily-plan-head">
+        <div class="daily-plan-copy">
+          <div class="guide-side-kicker">训练法 · 每日</div>
+          <h2>今日训练计划<span class="daily-plan-title">${esc(block.title)}</span></h2>
+          <div class="card-sub">${esc(shortDate(home.today))} · 今日已导入 ${block.rounds_today} / ${block.rounds_target} 局 · ${status}</div>
+        </div>
+        <div class="daily-plan-actions">
+          <span class="guide-local-badge"><span class="guide-match-dot"></span>仅本机 · ${esc(home.title)}</span>
+          <button type="button" class="btn small ghost" data-open-guide="${esc(home.guide_id)}">打开训练法 →</button>
+        </div>
+      </div>
+      <div class="daily-plan-flow">${steps}</div>
+      <div class="daily-plan-foot">按今日已导入记录计算：每个练习格显示当天累计局数，不能证明是同一次完成、动作顺序一致或休息时长达标。${block.subtitle ? ' ' + esc(block.subtitle) : ''}</div>
+    </section>`;
+  }).join('');
+}
+
+function guideWeeklyPlanHtml(home) {
+  const w = home.weekly;
+  if (!w || !w.items || !w.items.length) return '';
+  const rows = w.items.map(it => {
+    const pct = Math.max(0, Math.min(100, it.progress || 0)).toFixed(0);
+    return `<div class="plan-item-line guide-plan-line${it.completed ? ' done' : ''}">
+      <span class="pname" title="${esc(it.label)}"><span class="guide-plan-name">${esc(it.label)}</span>${it.project_found ? '' : '<em class="guide-plan-unmatched">未匹配</em>'}</span>
+      <span class="progress ${it.completed ? 'good' : ''}"><i style="width:${pct}%"></i></span>
+      <span class="pnum">${it.done} / ${it.target} 局</span>
+    </div>`;
+  }).join('');
+  return `<div class="plan-card guide-plan-card">
+    <div class="plan-head">
+      <div><div class="plan-title">${esc(w.title)}<span class="guide-plan-tag">训练法 · 每周</span></div>
+      <div class="goal-meta">${esc(shortDate(home.week_start))} – ${esc(shortDate(home.week_end))} · 按已导入记录统计 · ${w.items_done} / ${w.items_total} 项完成</div></div>
+      <button type="button" class="btn small ghost" data-open-guide="${esc(home.guide_id)}">查看训练法</button>
+    </div>
+    <div class="plan-items">${rows}</div>
+    <div class="guide-plan-foot"><span>清单进度 <b>${w.rounds_done} / ${w.rounds_target}</b> 局</span><span>${w.items_done} / ${w.items_total} 项达标${w.all_completed ? ' · 这一轮清单完成' : ''}</span></div>
+    <div class="guide-plan-note">未匹配 = 本地还没有这个项目，不等于没练过；同项目本周已导入够局数即算该项完成，不能证明清单顺序。</div>
+  </div>`;
+}
+
 async function renderTraining() {
   if (state.training.guideId) { await renderTrainingGuide(state.training.guideId); return; }
   const gameParam = state.game === 'all' ? '' : '&game=' + encodeURIComponent(state.game);
@@ -1188,6 +1252,9 @@ async function renderTraining() {
   const projects = filteredProjects();
   const todayStr = localToday();
   const week = ov.week;
+  const homeList = guideData.home || [];
+  const dailyPlanHtml = homeList.map(guideDailyPlanHtml).filter(Boolean).join('');
+  const guidePlanHtml = homeList.map(guideWeeklyPlanHtml).filter(Boolean).join('');
   const goalRows = goalsData.goals.length ? goalsData.goals.map(g => {
     const current = g.current;
     const unit = g.unit || '';
@@ -1201,11 +1268,11 @@ async function renderTraining() {
     </div>`;
   }).join('') : '<div class="empty-mini">还没有目标。设一个小的、看得见的下一步。</div>';
   const projectOpts = `<option value="">全部项目</option>` + projects.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
-  const planRows = plansData.plans.length ? plansData.plans.map(p => `
+  const planRows = plansData.plans.map(p => `
     <div class="plan-card">
       <div class="plan-head"><div><div class="plan-title">${esc(p.title)}</div><div class="goal-meta">本周 ${esc(shortDate(p.week_start))} 开始 · 完成度 ${Math.round(p.progress)}%</div></div><button type="button" class="btn small ghost" data-del-plan="${p.id}">删除</button></div>
       <div class="plan-items">${p.items.map(it => `<div class="plan-item-line"><span class="pname">${esc(it.project_name)}</span><span class="progress"><i style="display:block;height:100%;width:${it.progress.toFixed(0)}%;background:var(--accent);border-radius:999px"></i></span><span class="pnum">${it.done} / ${it.target_rounds} 局</span></div>`).join('')}</div>
-    </div>`).join('') : '<div class="empty-mini">还没有本周计划。选一两个项目，定下每个项目要打的局数。</div>';
+    </div>`).join('');
   const draft = state.training.draftPlanItems;
   const draftHtml = draft.map((it, i) => {
     const p = state.projects.find(p => p.id === it.project_id);
@@ -1224,7 +1291,7 @@ async function renderTraining() {
     </section>`).join('');
   const guideProblems = (guideData.problems || []).length ? `<div class="guide-problem" role="status">有本地训练法包未能加载：${guideData.problems.map(esc).join('；')}</div>` : '';
   $('#view').innerHTML = `
-    ${guideEntries}${guideProblems}
+    ${guideEntries}${guideProblems}${dailyPlanHtml}
     <div class="stat-row four">
       <div class="card stat-card"><div><div class="stat-label">连续训练</div><div class="stat-value">${cal.streak}<small>天</small></div></div><div class="stat-sub">最长连续 ${cal.best_streak} 天</div></div>
       <div class="card stat-card"><div><div class="stat-label">本周已练</div><div class="stat-value">${week.rounds}<small>局</small></div></div><div class="stat-sub">${esc(fmtDuration(week.duration_ms))}</div></div>
@@ -1250,8 +1317,10 @@ async function renderTraining() {
     </div>
     <div class="two-col">
       <section class="card card-pad">
-        <div class="card-head"><div><h2>本周训练计划</h2><div class="card-sub">选好项目，再定每个项目要打几局；进度按本周实际记录计算</div></div></div>
-        ${planRows}
+        <div class="card-head"><div><h2>本周训练计划</h2><div class="card-sub">${guidePlanHtml ? '训练法任务按已导入记录自动统计；也可以在下面自己再定一份本周计划' : '选好项目，再定每个项目要打几局；进度按本周实际记录计算'}</div></div></div>
+        ${guidePlanHtml}
+        ${guidePlanHtml && plansData.plans.length ? '<div class="plan-section-label">我的本周计划</div>' : ''}
+        ${plansData.plans.length ? planRows : `<div class="empty-mini">${guidePlanHtml ? '还没有自定义计划。可以在下面选项目，定下每个项目要打的局数。' : '还没有本周计划。选一两个项目，定下每个项目要打的局数。'}</div>`}
         <div class="inline-form" id="plan-form">
           <div class="field" style="flex:1;min-width:150px"><label for="plan-title">计划名称</label><input id="plan-title" class="input" placeholder="例如：稳定点击 · 本周重点"></div>
           <div class="field"><label for="plan-project">项目</label><select id="plan-project" class="input" style="max-width:180px">${projects.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></div>
@@ -2287,7 +2356,7 @@ function coachCompareFactsHtml(p) {
       ${grad?.note ? `<div class="coach-fine">${esc(grad.note)}</div>` : ''}
     </div>
     <div class="coach-fact-block">
-      <h3>每周清单</h3>
+      <h3>每周清单（sA 静态新手清单）</h3>
       ${weeklyHtml}
     </div>
     <div class="coach-fact-block">

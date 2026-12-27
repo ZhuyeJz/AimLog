@@ -479,6 +479,56 @@ input.input::placeholder, textarea.input::placeholder { color: var(--faint); }
 .plan-item-line .pname { min-width: 140px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plan-item-line .progress { flex: 1; }
 .plan-item-line .pnum { min-width: 48px; text-align: right; color: var(--muted); font-family: "Chakra Petch", sans-serif; }
+
+/* 训练主页：训练法每日处方（今日）与每周清单（本周）的只读投影 */
+.daily-plan { container: daily-plan / inline-size; border-color: color-mix(in srgb, var(--good) 26%, var(--border)); background: linear-gradient(115deg, color-mix(in srgb, var(--good) 5%, var(--card)) 0%, var(--card) 52%, var(--card-2) 100%); }
+.daily-plan-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+.daily-plan-copy { min-width: 0; }
+.daily-plan-head h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 9px; margin: 3px 0 3px; }
+.daily-plan-title { color: var(--good); font-size: 12.5px; font-weight: 600; }
+.daily-plan-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; flex: none; }
+.daily-plan-flow { display: flex; flex-wrap: wrap; align-items: stretch; gap: 10px; }
+.daily-step { min-width: 0; border: 1px solid var(--row-border); border-radius: 9px; background: var(--card-2); }
+.daily-step-round { flex: 1 1 210px; display: flex; flex-direction: column; gap: 6px; padding: 12px 13px 11px; }
+.daily-step-round.done { border-color: color-mix(in srgb, var(--good) 34%, var(--border)); background: color-mix(in srgb, var(--good) 5%, var(--card-2)); }
+.daily-step-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.daily-step-no { color: var(--faint); font: 600 10px/1.5 "Chakra Petch", sans-serif; letter-spacing: .4px; }
+.daily-step-state { color: var(--faint); font-size: 10px; white-space: nowrap; }
+.daily-step-round.done .daily-step-state { color: var(--good); }
+.daily-step-task { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.daily-step-task span { font-size: 13px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
+.daily-step-task b { color: var(--accent); font: 700 13px/1.4 "Chakra Petch", "Microsoft YaHei UI", sans-serif; white-space: nowrap; }
+.daily-step-round.done .daily-step-task b { color: var(--good); }
+.daily-step-note { flex: 1; margin: 0; color: var(--muted); font-size: 11px; line-height: 1.75; overflow-wrap: anywhere; }
+.daily-step-progress { display: flex; flex-direction: column; gap: 5px; margin-top: auto; }
+.daily-step-progress span { color: var(--faint); font: 10px/1.4 "Chakra Petch", "Microsoft YaHei UI", sans-serif; }
+.daily-step-rest { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 10px 12px; color: var(--warn); font-size: 10.5px; text-align: center; border-style: dashed; border-color: var(--warn-border); background: var(--warn-bg); }
+.daily-step-rest > span:last-child { font-weight: 600; white-space: nowrap; }
+.daily-step-text { flex: 1 1 190px; padding: 11px 12px; color: var(--muted); font-size: 11px; line-height: 1.7; }
+.daily-step-text p { margin: 4px 0 0; overflow-wrap: anywhere; }
+.daily-plan-foot { margin-top: 11px; color: var(--faint); font-size: 10.5px; line-height: 1.7; }
+@container daily-plan (max-width: 899px) {
+  .daily-plan-flow { flex-direction: column; flex-wrap: nowrap; }
+  .daily-step-round { flex: none; }
+  .daily-step-rest { flex-direction: row; justify-content: flex-start; gap: 8px; padding: 2px 4px 2px 6px; border: 0; background: transparent; text-align: left; }
+  .daily-step-text { flex: none; padding: 2px 4px 2px 6px; border: 0; background: transparent; }
+}
+@container daily-plan (max-width: 640px) {
+  .daily-plan-head { flex-direction: column; gap: 8px; }
+  .daily-plan-actions { justify-content: flex-start; }
+}
+.guide-plan-card { border-color: color-mix(in srgb, var(--good) 24%, var(--row-border)); }
+.guide-plan-card .plan-head { align-items: flex-start; }
+.guide-plan-card .plan-head .btn { flex: none; white-space: nowrap; }
+.guide-plan-tag { display: inline-flex; align-items: center; margin-left: 8px; padding: 1px 6px; border: 1px solid color-mix(in srgb, var(--good) 30%, var(--border)); border-radius: 999px; background: color-mix(in srgb, var(--good) 8%, transparent); color: var(--good); font-size: 9.5px; font-weight: 600; vertical-align: 1px; white-space: nowrap; }
+.guide-plan-line .pname { display: flex; align-items: center; gap: 6px; }
+.guide-plan-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.guide-plan-unmatched { flex: none; padding: 0 5px; border: 1px solid var(--border); border-radius: 999px; color: var(--faint); font-size: 9.5px; font-style: normal; line-height: 1.5; }
+.guide-plan-line.done .pnum { color: var(--good); }
+.guide-plan-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; margin-top: 11px; padding-top: 10px; border-top: 1px solid var(--row-border); color: var(--muted); font-size: 11px; }
+.guide-plan-foot b { color: var(--text); font-family: "Chakra Petch", "Microsoft YaHei UI", sans-serif; font-weight: 600; }
+.guide-plan-note { margin-top: 6px; color: var(--faint); font-size: 10.5px; line-height: 1.65; }
+.plan-section-label { margin: 14px 0 8px; color: var(--muted); font-size: 11px; font-weight: 600; }
 .draft-chips { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 0 100%; min-height: 0; }
 .chip { display: inline-flex; align-items: center; gap: 5px; background: var(--card-2); border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; font-size: 11px; color: var(--muted); }
 .chip button { border: 0; background: transparent; color: var(--faint); padding: 0; font-size: 13px; line-height: 1; }
