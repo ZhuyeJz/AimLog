@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" id="theme-color-meta" content="#0A0C10">
+  <title>AimLog · 瞄准训练复盘</title>
+  <!-- 图标换新后必须带版本参数：Edge 的 favicon 缓存按 URL 存旧图，仅替换同名文件不会刷新窗口/任务栏图标 -->
+  <link rel="icon" type="image/x-icon" href="/static/图标/瞄准日志.ico?v=20261222-d06b">
+  <link rel="icon" type="image/png" sizes="64x64" href="/static/图标/瞄准日志-64.png?v=20261222-d06b">
+  <link rel="stylesheet" href="/static/样式.css?v=20261227-extrakeep">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand-row">
+      <img src="/static/图标/瞄准日志-64.png" width="32" height="32" alt="">
+      <div class="brand-name">AIMLOG</div>
+    </div>
+
+    <div class="game-switch">
+      <div class="eyebrow">当前游戏</div>
+      <div class="game-select-wrap">
+        <span class="game-dot" id="game-dot"></span>
+        <select id="game-filter" aria-label="当前游戏">
+          <option value="all">全部游戏</option>
+          <option value="aimlabs">Aimlabs</option>
+          <option value="kovaaks">KovaaK's</option>
+        </select>
+        <svg class="caret" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </div>
+      <div class="game-meta" id="game-meta">读取本地记录中…</div>
+    </div>
+
+    <nav class="nav" aria-label="主导航">
+      <a href="#overview" data-view="overview" class="nav-item active">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span>总览</span>
+      </a>
+      <a href="#records" data-view="records" class="nav-item">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="19" cy="18" r="2"/></svg>
+        <span>记录</span>
+        <span class="nav-count" id="nav-pending" hidden></span>
+      </a>
+      <a href="#trends" data-view="trends" class="nav-item">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19V5M4 19h16"/><path d="m6.5 15 4-4 3 2.5 5.5-6"/></svg>
+        <span>趋势</span>
+      </a>
+      <a href="#summary" data-view="summary" class="nav-item">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>
+        <span>总结</span>
+      </a>
+      <a href="#training" data-view="training" class="nav-item">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4"/><path d="M12 1.5v4M12 18.5v4M1.5 12h4M18.5 12h4"/></svg>
+        <span>训练</span>
+      </a>
+      <a href="#coach" data-view="coach" class="nav-item">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l1.7 4.4L18 9l-4.3 1.7L12 15l-1.7-4.3L6 9l4.3-1.6L12 3z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z"/><path d="M5 15l.7 1.8L7.5 18l-1.8.7L5 20.5l-.7-1.8L2.5 18l1.8-1.2L5 15z"/></svg>
+        <span>AI 复盘</span>
+      </a>
+      <div class="nav-spacer"></div>
+      <!-- 设置齿轮：外轮廓原路径中心 (13.5,12.5)，与内圆圆心 (12,12) 不同心；外齿轮路径平移 (-1.5,-0.5) 后同心，并居中于 24×24 视框 -->
+      <a href="#settings" data-view="settings" class="nav-item">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z"/><path transform="translate(-1.5 -0.5)" d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06-1.9 1.9-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V20h-2.68v-.09a1.7 1.7 0 0 0-1.04-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06-1.9-1.9.06-.06A1.7 1.7 0 0 0 7.8 15a1.7 1.7 0 0 0-1.56-1.04H6v-2.68h.09A1.7 1.7 0 0 0 7.65 10.2a1.7 1.7 0 0 0-.35-1.87L7.24 8.3l1.9-1.9.06.06a1.7 1.7 0 0 0 1.87.34A1.7 1.7 0 0 0 12.1 5.3V5h2.68v.09a1.7 1.7 0 0 0 1.04 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06 1.9 1.9-.06.06a1.7 1.7 0 0 0-.34 1.87A1.7 1.7 0 0 0 20.8 11.1H21v2.68h-.09A1.7 1.7 0 0 0 19.4 15z"/></svg>
+        <span>设置</span>
+      </a>
+    </nav>
+
+    <div class="side-foot">
+      <div class="capture-pill" id="capture-pill">
+        <span class="status-dot" id="capture-dot"></span>
+        <div><div class="capture-title" id="capture-title">正在等待游戏</div><div class="capture-sub" id="capture-sub">后台静默运行</div></div>
+      </div>
+      <div class="side-links">
+        <button type="button" class="icon-text-btn" id="open-data-btn" title="打开数据文件夹">数据目录</button>
+        <button type="button" class="icon-btn" id="theme-toggle" aria-label="切换深浅色" title="切换深浅色">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <div class="top-kicker" id="top-kicker">训练日志</div>
+        <h1 class="page-title" id="page-title">总览</h1>
+      </div>
+      <div class="top-actions">
+        <span class="updated-label" id="updated-label"></span>
+        <button type="button" class="btn" id="scan-btn" title="重新读取两个游戏的本地结算文件">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 11a8 8 0 0 0-14.6-4.6L4 8M4 4v4h4M4 13a8 8 0 0 0 14.6 4.6L20 16M20 20v-4h-4"/></svg>
+          扫描记录
+        </button>
+      </div>
+    </header>
+    <div class="view-wrap" id="view"><div class="loading">正在读取训练记录…</div></div>
+  </main>
+</div>
+
+<div id="modal-root"></div>
+<div id="toast-root" aria-live="polite"></div>
+<script src="/static/下拉选择.js?v=20261222-search"></script>
+<script src="/static/界面.js?v=20261227-extrakeep"></script>
+</body>
+</html>

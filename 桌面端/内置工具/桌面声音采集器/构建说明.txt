@@ -1,0 +1,29 @@
+AimLog 桌面声音采集器（自研，随 AimLog 以 AGPL-3.0 提供）
+
+作用：
+  --probe                    探测默认播放设备能否用设备回环（整个桌面声音）。
+  --probe --pid <PID>        探测能否对指定进程树做进程回环（只录这个游戏的声音）。
+  --out <wav> [--meta <json>] [--seconds N] [--pid <PID>]
+                              采集到 16-bit PCM WAV。带 --pid 时仅采集该进程及其子进程的
+                              渲染音频（Windows 10 2004+ 的进程回环）；不带 --pid 时采集
+                              默认播放设备的整个桌面混音。静音期间写入零帧以保持实时时间轴。
+                              stdin 收到 q / EOF 时结束并回填 WAV 长度。
+
+实现：
+  纯 .NET Framework 4 / C# 5，无第三方依赖；WASAPI COM 互操作手写。
+  设备回环：IMMDeviceEnumerator → IAudioClient(AUDCLNT_STREAMFLAGS_LOOPBACK)。
+  进程回环：mmdevapi!ActivateAudioInterfaceAsync("VAD\\Process_Loopback",
+            AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, include target process tree)，
+            完成回调实现 IAgileObject（否则返回 E_ILLEGAL_METHOD_CALL）。
+  输出格式：设备回环按设备混音格式转 16-bit PCM（保留声道/采样率）；
+            进程回环用 48 kHz 双声道 16-bit PCM（AUTOCONVERTPCM | SRC_DEFAULT_QUALITY）。
+
+重新编译（仅开发时需要，Windows 10/11 自带 .NET Framework 4 的 csc.exe）：
+  在项目根目录运行：
+  python "桌面端/工具/构建桌面声音采集工具.py"
+  （可用环境变量 AIMLOG_CSC 指定 csc.exe 路径；产物覆盖同目录 桌面声音采集器.exe）
+
+验证：
+  python "桌面端/测试/桌面声音集成测试.py"
+  会实测桌面回环、仅游戏进程回环隔离（其它应用放 880Hz 时为静音，目标进程 440Hz 被录到）、
+  WGC 录像→AAC 裁片与回退，全部在临时目录进行。

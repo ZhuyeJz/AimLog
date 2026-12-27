@@ -1,0 +1,24 @@
+# Python / caches
+__pycache__/
+*.pyc
+*.pyo
+*.log
+.DS_Store
+Thumbs.db
+
+# Build/runtime artifacts (never commit)
+运行时/
+发布包/
+网站/下载/
+公开仓库/
+本机资料/
+教练资料/
+宣传/
+*.db
+*.db-wal
+*.db-shm
+ui-profile/
+captures/
+media/
+backups/
+secrets/
