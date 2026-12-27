@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DESKTOP = ROOT / "桌面端"
-VERSION = "0.6.3"
+VERSION = "0.6.4"
 SLUG = f"瞄准日志-{VERSION}-Windows64位"
 RUNTIME_ZIP = ROOT / "运行时" / "Python3.13.7嵌入式运行时.zip"
 
@@ -91,7 +91,7 @@ def build() -> None:
         "sha256": digest,
         "released_at": time.strftime("%Y-%m-%d"),
         "min_os": "Windows 10 / 11 x64",
-        "notes": "0.6.3：AI 复盘可结合本机训练法——单局复盘、手动对比和周期复盘新增「结合训练法」开关（默认开启），开启后会把本机训练法包（含教练原话原文）随证据发给 DeepSeek，按教练要求点评并给出下一步；关闭时保持原有纯数据复盘。教练资料仍只在本机，不随安装包分发。保留 0.6.2 的训练主页每日计划/每周清单进度投影及此前全部功能。",
+        "notes": "0.6.4：优化全软件重要长段文字的可读性——AI 单局/对比/周期复盘、教练对照、训练法、总结页、录像保留与设置说明、确认弹窗的正文改用更高对比度的正文色，并放大字号、行高；行标签与边界说明同步提亮，标题、元数据和按钮保持原有层级。保留 0.6.3 的 AI 复盘结合本机训练法及此前全部功能。",
     }
     (releases / "版本清单.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 

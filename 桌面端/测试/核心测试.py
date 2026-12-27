@@ -4,6 +4,7 @@ import json
 import os
 import array
 import io
+import re
 import sqlite3
 import struct
 import subprocess
@@ -4285,6 +4286,134 @@ class ExtraRetentionApiTests(ExtraKeepHelpers, TempDataCase):
         self.assertFalse(d_new["is_worst"])
         self.assertEqual(d_new["extra_keep"], [])
         self.assertEqual(d_new["period_keep"], [])
+
+
+class LongCopyContrastTests(unittest.TestCase):
+    """重要长文可读性：正文/标签色阶、字号下限与资源版本同步。"""
+
+    ROOT = Path(__file__).resolve().parents[1]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.css = (cls.ROOT / "界面资源" / "样式.css").read_text(encoding="utf-8")
+        cls.html = (cls.ROOT / "界面资源" / "首页.html").read_text(encoding="utf-8")
+
+    @staticmethod
+    def _luminance(hex_color):
+        h = hex_color.lstrip("#")
+        channels = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+        linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    @classmethod
+    def _contrast(cls, fg, bg):
+        a, b = sorted([cls._luminance(fg), cls._luminance(bg)], reverse=True)
+        return (a + 0.05) / (b + 0.05)
+
+    @classmethod
+    def _tokens(cls, theme):
+        if theme == "dark":
+            block = re.search(r':root, \[data-theme="dark"\]\s*\{(.*?)\}', cls.css, re.S)
+        else:
+            block = re.search(r'\[data-theme="light"\]\s*\{(.*?)\}', cls.css, re.S)
+        assert block is not None, f"未找到 {theme} 主题 token 块"
+        return {k: v.strip() for k, v in re.findall(r"--([\w-]+):\s*([^;]+);", block.group(1))}
+
+    @staticmethod
+    def _block(css, selector):
+        m = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", css, re.S)
+        assert m is not None, f"未找到样式块：{selector}"
+        return m.group(1)
+
+    @staticmethod
+    def _font_size(block):
+        m = re.search(r"(?:font-size|font):\s*([\d.]+)px", block)
+        assert m is not None, f"未声明 font-size：{block[:80]}"
+        return float(m.group(1))
+
+    def test_body_tokens_meet_contrast_in_both_themes(self):
+        # 正文比标题/粗体弱一档，但明显强于 muted/faint；深浅两套均需通过 AAA（7:1）。
+        expectations = {
+            "dark": {"card": "#151820", "card-2": "#11141B", "gradient": "#1D292C"},
+            "light": {"card": "#FFFFFF", "card-2": "#F2F2EE", "gradient": "#F0E5E1"},
+        }
+        for theme, surfaces in expectations.items():
+            tokens = self._tokens(theme)
+            for name in ("body", "body-label", "text", "muted"):
+                self.assertIn(name, tokens, f"{theme} 缺少 --{name}")
+            for surface in ("card", "card-2", "gradient"):
+                bg = surfaces[surface]
+                self.assertGreaterEqual(self._contrast(tokens["body"], bg), 7.0, f"{theme}/{surface}: 正文未达 AAA")
+                self.assertGreaterEqual(self._contrast(tokens["body-label"], bg), 7.0, f"{theme}/{surface}: 标签未达 AAA")
+            self.assertLess(self._contrast(tokens["body"], surfaces["card-2"]), self._contrast(tokens["text"], surfaces["card-2"]))
+            self.assertGreater(self._contrast(tokens["body"], surfaces["card-2"]), self._contrast(tokens["muted"], surfaces["card-2"]))
+
+    def test_key_long_copy_uses_body_token_and_readable_typography(self):
+        body_min_sizes = {
+            ".coach-point": 13,
+            ".coach-issue-row": 13,
+            ".coach-drill": 13,
+            ".group-finding": 13,
+            ".coach-check-row": 13,
+            ".coach-send-note": 13,
+            ".summary-copy p": 14,
+            ".setting-desc": 13,
+            ".setting-row .desc": 12.5,
+            ".info-box": 13,
+            ".ro-desc": 13,
+            ".retention-note": 13,
+            ".retention-section-desc": 12.5,
+            ".extra-keep-desc": 12.5,
+            ".confirm-text": 13.5,
+            ".guide-hero-summary": 14,
+            ".guide-step-copy p": 13,
+            ".guide-reflect-copy p": 13,
+            ".guide-review-intro": 13,
+            ".guide-source-note > pre": 13,
+            ".guide-note ul": 13,
+            ".daily-step-note": 12.5,
+        }
+        for selector, min_size in body_min_sizes.items():
+            block = self._block(self.css, selector)
+            self.assertIn("var(--body)", block, f"{selector} 未使用正文色")
+            self.assertGreaterEqual(self._font_size(block), min_size, f"{selector} 字号偏小")
+        for selector in (".coach-issue-row", ".coach-check-row"):
+            block = self._block(self.css, selector)
+            self.assertRegex(block, r"grid-template-columns:\s*50px", f"{selector} 标签列需留足宽度")
+            self.assertRegex(block, r"line-height:\s*24px", f"{selector} 行高需固定 24px 以对齐标签")
+
+        # 正文里的行标签、边界、脚注从 faint 提到可读的标签/次级色，不再低于 AA。
+        for selector in (".coach-label", ".coach-check-row > span"):
+            block = self._block(self.css, selector)
+            self.assertIn("var(--body-label)", block)
+            self.assertGreaterEqual(self._font_size(block), 12)
+            self.assertRegex(block, r"font-weight:\s*600")
+        limits = self._block(self.css, ".coach-limits")
+        self.assertIn("var(--muted)", limits)
+        self.assertNotIn("var(--faint)", limits)
+        self.assertGreaterEqual(self._font_size(limits), 12)
+        foot = self._block(self.css, ".coach-result-foot")
+        self.assertIn("var(--muted)", foot)
+        self.assertNotIn("var(--faint)", foot)
+        self.assertGreaterEqual(self._font_size(foot), 11.5)
+
+        # 标题/结论仍保持最高层级；元数据、标签、按钮不跟着正文提亮。
+        summary = self._block(self.css, ".coach-summary")
+        self.assertIn("var(--text)", summary)
+        self.assertGreaterEqual(self._font_size(summary), 13.5)
+        for selector in (".card-sub", ".coach-ai-tag", ".group-kind", ".group-confidence", ".tag-muted", ".chip"):
+            block = self._block(self.css, selector)
+            self.assertNotIn("var(--body)", block, f"{selector} 是元数据/标签，不应抢正文层级")
+        note = self._block(self.css, ".note-box")
+        self.assertIn("var(--warn)", note)
+        self.assertNotIn("var(--body)", note)
+
+    def test_resource_versions_and_token_definitions_synced(self):
+        versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
+        self.assertEqual(len(versions), 2, "首页应同时给样式与脚本带版本参数")
+        self.assertEqual(len(set(versions)), 1, "样式与脚本资源版本应一致")
+        self.assertEqual(len(re.findall(r"--body:", self.css)), 2, "--body 需同时定义在深浅主题")
+        self.assertEqual(len(re.findall(r"--body-label:", self.css)), 2, "--body-label 需同时定义在深浅主题")
 
 
 if __name__ == "__main__":
