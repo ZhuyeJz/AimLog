@@ -784,7 +784,7 @@ input.input::placeholder, textarea.input::placeholder { color: var(--faint); }
 .coach-history-state.state-done { color: var(--good); }
 .coach-history-state.state-failed { color: var(--bad); }
 .coach-history-state.state-running, .coach-history-state.state-queued { color: var(--warn); }
-.coach-summary { padding: 13px 15px; border-radius: 7px; border: 1px solid var(--border); background: var(--card-2); color: var(--text); font-size: 14px; line-height: 1.9; }
+.coach-summary { padding: 14px 16px; border-radius: 7px; border: 1px solid var(--border); border-left: 3px solid var(--accent); background: var(--card-2); color: var(--text); font-size: 14px; line-height: 1.9; }
 .coach-sec-title { font-size: 14px; font-weight: 600; color: var(--text); margin-bottom: 8px; }
 .coach-block { margin-top: 15px; }
 .coach-point { border-left: 2px solid var(--good); padding: 5px 0 5px 11px; margin: 9px 0; font-size: 13px; line-height: 1.85; color: var(--body); }
@@ -804,6 +804,21 @@ input.input::placeholder, textarea.input::placeholder { color: var(--faint); }
 .coach-limits { margin-top: 16px; border-top: 1px dashed var(--border); padding-top: 12px; color: var(--muted); font-size: 12px; line-height: 1.85; }
 .coach-limits b { color: var(--text); font-weight: 600; font-size: 12.5px; }
 .coach-limits ul { margin: 4px 0 0; padding-left: 18px; }
+/* 结论优先：数据依据与数据边界默认折叠，正文只留结论和做法。 */
+.review-data { margin-top: 6px; }
+.review-data > summary { list-style: none; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; user-select: none; color: var(--body-label); font-size: 12px; font-weight: 600; line-height: 22px; }
+.review-data > summary::-webkit-details-marker { display: none; }
+.review-data > summary::before { content: "▸"; color: var(--faint); font-size: 10px; line-height: 1; }
+.review-data[open] > summary::before { content: "▾"; }
+.review-data > summary:hover { color: var(--text); }
+.review-data-body { margin-top: 5px; padding: 7px 10px; border-left: 2px solid var(--border); border-radius: 0 5px 5px 0; background: var(--card-2); color: var(--muted); font-size: 12.5px; line-height: 1.85; overflow-wrap: anywhere; }
+.coach-issue .review-data-body, .coach-check .review-data-body { background: var(--card); }
+.review-limits > summary { list-style: none; display: flex; align-items: baseline; gap: 6px; cursor: pointer; user-select: none; }
+.review-limits > summary::-webkit-details-marker { display: none; }
+.review-limits > summary::before { content: "▸"; color: var(--faint); font-size: 10px; }
+.review-limits[open] > summary::before { content: "▾"; }
+.review-limits > summary:hover { color: var(--text); }
+.review-limits ul { margin-top: 6px; }
 .coach-result-foot { color: var(--muted); font-size: 11.5px; line-height: 1.8; margin-top: 13px; padding-top: 10px; border-top: 1px solid var(--row-border); }
 .coach-stale { margin-bottom: 10px; }
 .coach-empty { padding: 30px 16px; text-align: center; color: var(--faint); font-size: 12px; border: 1px dashed var(--border); border-radius: 7px; line-height: 1.8; }

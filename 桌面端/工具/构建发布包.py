@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DESKTOP = ROOT / "桌面端"
-VERSION = "0.6.4"
+VERSION = "0.6.5"
 SLUG = f"瞄准日志-{VERSION}-Windows64位"
 RUNTIME_ZIP = ROOT / "运行时" / "Python3.13.7嵌入式运行时.zip"
 
@@ -91,7 +91,7 @@ def build() -> None:
         "sha256": digest,
         "released_at": time.strftime("%Y-%m-%d"),
         "min_os": "Windows 10 / 11 x64",
-        "notes": "0.6.4：优化全软件重要长段文字的可读性——AI 单局/对比/周期复盘、教练对照、训练法、总结页、录像保留与设置说明、确认弹窗的正文改用更高对比度的正文色，并放大字号、行高；行标签与边界说明同步提亮，标题、元数据和按钮保持原有层级。保留 0.6.3 的 AI 复盘结合本机训练法及此前全部功能。",
+        "notes": "0.6.5：AI 复盘改为“结论先行、数据从简”——单局、对比/周期、教练对照的新报告先给结论和下一步，压缩指标连报与逐日数据；每条结论的“数据依据”和末尾“数据边界”默认折叠，需要核对时再点开；旧报告保留原文并提示旧版可重新生成。保留 0.6.4 的正文可读性优化、0.6.3 的结合本机训练法及此前全部功能。",
     }
     (releases / "版本清单.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 

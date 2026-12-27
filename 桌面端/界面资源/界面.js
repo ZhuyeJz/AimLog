@@ -1830,6 +1830,23 @@ const COACH_SEVERITY = { high: ['高', 'coach-sev-high'], medium: ['中', 'coach
 const GROUP_KIND_LABEL = { progress: '进步', regression: '退步/风险', pattern: '重复模式', difference: '差异' };
 const GROUP_CONFIDENCE = { high: '依据较强', medium: '中等把握', low: '初步观察' };
 
+// 结论优先：数据依据与数据边界默认折叠，需要核对时再展开。
+function reviewDataHtml(text) {
+  const body = String(text == null ? '' : text).trim();
+  if (!body) return '';
+  return `<details class="review-data"><summary>查看数据依据</summary><div class="review-data-body">${esc(body)}</div></details>`;
+}
+
+function reviewLimitsHtml(label, items) {
+  const list = (items || []).filter(x => String(x == null ? '' : x).trim());
+  if (!list.length) return '';
+  return `<details class="coach-limits review-limits"><summary><b>${esc(label)}</b></summary><ul>${list.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>`;
+}
+
+function reviewStaleLabel(r) {
+  return ((r && r.stale_reasons) || []).join('；').includes('旧版') ? '旧版' : '来源已变';
+}
+
 function coachTabsHtml() {
   const tab = ['single', 'group', 'coach'].includes(state.coach.tab) ? state.coach.tab : 'single';
   return `<div class="coach-tabs" role="tablist" aria-label="AI 复盘类型">
@@ -2193,23 +2210,22 @@ function coachResultHtml(cur) {
   }
   if (cur.status !== 'done' || !cur.result) return '';
   const r = cur.result;
-  const strengths = (r.strengths || []).map(x => `<div class="coach-point coach-point-good"><b>${esc(x.title)}</b><div>${esc(x.evidence)}</div></div>`).join('');
+  const strengths = (r.strengths || []).map(x => `<div class="coach-point coach-point-good"><b>${esc(x.title)}</b>${reviewDataHtml(x.evidence)}</div>`).join('');
   const issues = (r.issues || []).map(x => {
     const sev = COACH_SEVERITY[x.severity] || COACH_SEVERITY.medium;
     return `<div class="coach-issue"><div class="coach-issue-head"><span class="coach-sev ${sev[1]}">${sev[0]}</span><b>${esc(x.title)}</b></div>
-      <div class="coach-issue-row"><span class="coach-label">证据</span><div>${esc(x.evidence)}</div></div>
       ${x.cause ? `<div class="coach-issue-row"><span class="coach-label">原因</span><div>${esc(x.cause)}</div></div>` : ''}
-      ${x.fix ? `<div class="coach-issue-row"><span class="coach-label">怎么改</span><div>${esc(x.fix)}</div></div>` : ''}</div>`;
+      ${x.fix ? `<div class="coach-issue-row"><span class="coach-label">怎么改</span><div>${esc(x.fix)}</div></div>` : ''}
+      ${reviewDataHtml(x.evidence)}</div>`;
   }).join('');
   const drills = (r.drills || []).map(x => `<div class="coach-drill"><b>${esc(x.name)}</b><div>${esc(x.how)}</div>${x.metric ? `<div class="coach-drill-metric">衡量：${esc(x.metric)}</div>` : ''}</div>`).join('');
-  const limits = (r.data_limits || []).map(x => `<li>${esc(x)}</li>`).join('');
   return `<div class="coach-report">
     ${cur.stale ? `<div class="note-box coach-stale">${esc((cur.stale_reasons || ['这份复盘可能已过期']).join('；'))}。建议重新生成一份。</div>` : ''}
     <div class="coach-summary"><div class="coach-sec-title">总体结论</div><div>${esc(r.summary || '')}</div></div>
     ${strengths ? `<div class="coach-block"><div class="coach-sec-title">做得好的地方</div>${strengths}</div>` : ''}
     ${issues ? `<div class="coach-block"><div class="coach-sec-title">主要问题</div>${issues}</div>` : ''}
     ${drills ? `<div class="coach-block"><div class="coach-sec-title">怎么练</div>${drills}</div>` : ''}
-    ${limits ? `<div class="coach-limits"><b>这份复盘看不到什么</b><ul>${limits}</ul></div>` : ''}
+    ${reviewLimitsHtml('这份复盘看不到什么', r.data_limits)}
   </div>`;
 }
 
@@ -2234,7 +2250,7 @@ function updateCoachResult() {
     if (cur.latency_ms !== null && cur.latency_ms !== undefined) parts.push(`耗时 ${(Number(cur.latency_ms) / 1000).toFixed(1)} 秒`);
     body = `<div class="coach-result-head"><div><b>AI 复盘报告</b><div class="card-sub">${esc(fmtDateTime(cur.created_at))} · ${esc(cur.model)} · 强度：${esc(eff)} · ${cur.status === 'done' ? '已完成' : cur.status === 'failed' ? '失败' : '进行中'}${cur.used_guide ? ` · 结合训练法：${esc(cur.used_guide.title || '训练法')} v${esc(cur.used_guide.version || '')}` : ''}</div></div><span class="coach-ai-tag">AI 生成</span></div>
       ${coachResultHtml(cur)}
-      ${cur.status === 'done' ? `<div class="coach-result-foot">${parts.length ? `本次用量：${esc(parts.join(' · '))}` : ''}<br>AI 生成内容可能有误，关键数字请以原始记录为准。DeepSeek 费用按你调用当时官方峰谷价从你的账户扣除。</div>` : ''}`;
+      ${cur.status === 'done' ? `<div class="coach-result-foot">${parts.length ? `本次用量：${esc(parts.join(' · '))}` : ''}<br>默认只显示结论与做法；需要核对时点开每条「查看数据依据」。<br>AI 生成内容可能有误，关键数字请以原始记录为准。DeepSeek 费用按你调用当时官方峰谷价从你的账户扣除。</div>` : ''}`;
   } else {
     body = `<div class="coach-empty">选好对局后点「让 DeepSeek 复盘这一局」，报告会显示在这里并保存在本机。</div>`;
   }
@@ -2443,8 +2459,8 @@ function coachCheckHtml(x) {
   const v = COACH_VERDICT[x.verdict] || COACH_VERDICT.unclear;
   return `<div class="coach-check verdict-${v[1]}">
     <div class="coach-check-head"><span class="coach-verdict ${v[1]}">${v[0]}</span><b>${esc(x.coach_point)}</b></div>
-    ${x.evidence ? `<div class="coach-check-row"><span>依据</span><div>${esc(x.evidence)}</div></div>` : ''}
     ${x.next ? `<div class="coach-check-row"><span>下一步</span><div>${esc(x.next)}</div></div>` : ''}
+    ${reviewDataHtml(x.evidence)}
   </div>`;
 }
 
@@ -2472,7 +2488,6 @@ function coachCompareReportBodyHtml(cur) {
   }).join('');
   const checks = (r.checks || []).map(coachCheckHtml).join('');
   const focus = (r.focus || []).map((x, i) => `<div class="coach-drill"><b>${i + 1}. ${esc(x.title || '下一步')}</b><div>${esc(x.how || '')}</div>${x.metric ? `<div class="coach-drill-metric">衡量：${esc(x.metric)}</div>` : ''}</div>`).join('');
-  const limits = (r.data_limits || []).map(x => `<li>${esc(x)}</li>`).join('');
   const usage = cur.usage || {};
   const parts = [];
   if (usage.prompt_tokens != null) parts.push(`输入 ${fmtNum(usage.prompt_tokens, 0)}`);
@@ -2484,8 +2499,8 @@ function coachCompareReportBodyHtml(cur) {
     <div class="coach-verdict-summary">${summaryChips}</div>
     <div class="coach-block"><div class="coach-sec-title">逐项对照</div>${checks}</div>
     ${focus ? `<div class="coach-block"><div class="coach-sec-title">接下来先做什么</div>${focus}</div>` : ''}
-    ${limits ? `<div class="coach-limits"><b>这份对照看不到什么</b><ul>${limits}</ul></div>` : ''}
-    <div class="coach-result-foot">${parts.length ? `本次用量：${esc(parts.join(' · '))}。` : ''}AI 生成可能有误；训练量、分数和清单完成度以本机记录为准，动作技术原则多数无法由现有数据核验。费用按你调用时的 DeepSeek 官方价格从你的账户扣除。</div>`;
+    ${reviewLimitsHtml('这份对照看不到什么', r.data_limits)}
+    <div class="coach-result-foot">${parts.length ? `本次用量：${esc(parts.join(' · '))}。` : ''}默认只显示结论与下一步；需要核对时点开每条「查看数据依据」。<br>AI 生成可能有误；训练量、分数和清单完成度以本机记录为准，动作技术原则多数无法由现有数据核验。费用按你调用时的 DeepSeek 官方价格从你的账户扣除。</div>`;
 }
 
 function currentCoachCompareReport() {
@@ -2701,11 +2716,10 @@ function groupReportBodyHtml(cur) {
   const r = cur.result;
   const findings = (r.findings || []).map(x => `<div class="group-finding group-f-${esc(x.kind)}">
     <div class="group-finding-head"><span class="group-kind">${esc(GROUP_KIND_LABEL[x.kind] || '观察')}</span><b>${esc(x.title)}</b><span class="group-confidence">${esc(GROUP_CONFIDENCE[x.confidence] || '')}</span></div>
-    ${x.evidence ? `<div class="coach-issue-row"><span class="coach-label">证据</span><div>${esc(x.evidence)}</div></div>` : ''}
     ${x.interpretation ? `<div class="coach-issue-row"><span class="coach-label">解读</span><div>${esc(x.interpretation)}</div></div>` : ''}
+    ${reviewDataHtml(x.evidence)}
   </div>`).join('');
   const actions = (r.actions || []).map((x, i) => `<div class="coach-drill"><b>${i + 1}. ${esc(x.name)}</b><div>${esc(x.how)}</div>${x.metric ? `<div class="coach-drill-metric">衡量：${esc(x.metric)}</div>` : ''}</div>`).join('');
-  const limits = (r.data_limits || []).map(x => `<li>${esc(x)}</li>`).join('');
   const usage = cur.usage || {};
   const parts = [];
   if (usage.prompt_tokens != null) parts.push(`输入 ${fmtNum(usage.prompt_tokens, 0)}`);
@@ -2714,10 +2728,10 @@ function groupReportBodyHtml(cur) {
   if (cur.latency_ms != null) parts.push(`耗时 ${(Number(cur.latency_ms) / 1000).toFixed(1)} 秒`);
   return `${cur.stale ? `<div class="note-box coach-stale">${esc((cur.stale_reasons || ['来源数据已变化']).join('；'))}。这份报告保留的是生成当时的证据，可重新生成；不会自动调用。</div>` : ''}
     <div class="coach-summary"><div class="coach-sec-title">总体结论</div><div>${esc(r.summary || '')}</div></div>
-    ${findings ? `<div class="coach-block"><div class="coach-sec-title">发现与变化</div>${findings}</div>` : ''}
+    ${findings ? `<div class="coach-block"><div class="coach-sec-title">关键发现</div>${findings}</div>` : ''}
     ${actions ? `<div class="coach-block"><div class="coach-sec-title">接下来怎么练</div>${actions}</div>` : ''}
-    ${limits ? `<div class="coach-limits"><b>数据边界</b><ul>${limits}</ul></div>` : ''}
-    <div class="coach-result-foot">${parts.length ? `本次用量：${esc(parts.join(' · '))}。` : ''}AI 生成可能有误；以原始记录为准。费用按你调用时的 DeepSeek 官方价格从你的账户扣除。</div>`;
+    ${reviewLimitsHtml('数据边界', r.data_limits)}
+    <div class="coach-result-foot">${parts.length ? `本次用量：${esc(parts.join(' · '))}。` : ''}默认只显示结论与做法；需要核对时点开每条「查看数据依据」或末尾「数据边界」。<br>AI 生成可能有误；以原始记录为准。费用按你调用时的 DeepSeek 官方价格从你的账户扣除。</div>`;
 }
 
 function groupReportCardHtml(cur) {
@@ -2815,7 +2829,7 @@ async function loadGroupWorkspace() {
 
 function groupReportHistoryHtml(all, activeId) {
   return all.slice(0, 16).map(r => `<button type="button" class="group-history-item ${Number(r.id) === Number(activeId) ? 'active' : ''}" data-group-review="${r.id}">
-    <span>${esc(fmtDateTime(r.created_at))}</span><span>${esc(groupReviewTitle(r))}</span><span class="coach-history-state state-${esc(r.status)}">${esc(groupReviewStatus(r))}${r.stale ? ' · 来源已变' : ''}</span>
+    <span>${esc(fmtDateTime(r.created_at))}</span><span>${esc(groupReviewTitle(r))}</span><span class="coach-history-state state-${esc(r.status)}">${esc(groupReviewStatus(r))}${r.stale ? ' · ' + esc(reviewStaleLabel(r)) : ''}</span>
   </button>`).join('');
 }
 

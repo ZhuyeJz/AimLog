@@ -597,7 +597,7 @@ class RoundPerformanceTests(TempDataCase):
         self.assertEqual(status, 404)
         ev = ai.build_evidence(self.conn, rid, analyze_audio=False)
         self.assertEqual(ev["schema"], "aimlog.ai_evidence.v3")
-        self.assertEqual(ai.PROMPT_VERSION, 3)
+        self.assertEqual(ai.PROMPT_VERSION, 4)
         self.assertTrue(ev["performance_timeline"]["available"])
         self.assertLessEqual(len(ev["performance_timeline"]["buckets"]), 20)
         self.assertTrue(any("performance_timeline" in x["content"] for x in ai.build_messages(ev)))
@@ -2127,6 +2127,15 @@ class AiReviewTests(TempDataCase):
         self.assertEqual(d["status"], "done")
         self.assertEqual(d["result"]["summary"], "有 3 个问题值得看")
         self.assertFalse(d["stale"])
+        # 提示词版本升级后，旧写法的报告只标 stale，不自动重调。
+        self.conn.execute("UPDATE ai_reviews SET prompt_version = ? WHERE id = ?", (ai.PROMPT_VERSION - 1, rvid))
+        self.conn.commit()
+        old_prompt = ai.get_review(self.conn, rvid)
+        self.assertTrue(old_prompt["stale"])
+        self.assertIn("旧版提示词", old_prompt["stale_reasons"])
+        self.conn.execute("UPDATE ai_reviews SET prompt_version = ? WHERE id = ?", (ai.PROMPT_VERSION, rvid))
+        self.conn.commit()
+        self.assertFalse(ai.get_review(self.conn, rvid)["stale"])
         # editing the round makes the report stale
         self.conn.execute("UPDATE rounds SET notes = ?, updated_at = ? WHERE id = ?", ("后来改的备注", timeutil.utc_now_iso(), rid))
         self.conn.commit()
@@ -2352,6 +2361,15 @@ class GroupReviewTests(TempDataCase):
         self.assertEqual(got["status"], "done")
         self.assertEqual(got["result"]["findings"][0]["kind"], "progress")
         self.assertFalse(got["stale"])
+        # 提示词版本升级后，旧写法的对比报告只标 stale，可在界面重新生成。
+        self.conn.execute("UPDATE ai_group_reviews SET prompt_version = ? WHERE id = ?", (group_ai.GROUP_PROMPT_VERSION - 1, rid))
+        self.conn.commit()
+        old_group = group_ai.get_group_review(self.conn, rid)
+        self.assertTrue(old_group["stale"])
+        self.assertIn("旧版对比提示词", "；".join(old_group["stale_reasons"]))
+        self.conn.execute("UPDATE ai_group_reviews SET prompt_version = ? WHERE id = ?", (group_ai.GROUP_PROMPT_VERSION, rid))
+        self.conn.commit()
+        self.assertFalse(group_ai.get_group_review(self.conn, rid)["stale"])
         # 星标/保护本身不改变证据指纹；改变分数才会让旧报告标 stale。
         self.conn.execute("UPDATE rounds SET pinned = 1 WHERE id = ?", (a,)); self.conn.commit()
         self.assertFalse(group_ai.get_group_review(self.conn, rid)["stale"])
@@ -2638,6 +2656,14 @@ class CoachComparisonTests(TempDataCase):
             got = group_ai.get_group_review(self.conn, rid)
             self.assertEqual(got["status"], "done")
             self.assertFalse(got["stale"])
+            self.conn.execute("UPDATE ai_group_reviews SET prompt_version = ? WHERE id = ?", (coach.PROMPT_VERSION - 1, rid))
+            self.conn.commit()
+            old_coach = group_ai.get_group_review(self.conn, rid)
+            self.assertTrue(old_coach["stale"])
+            self.assertIn("旧版教练对照提示词", "；".join(old_coach["stale_reasons"]))
+            self.conn.execute("UPDATE ai_group_reviews SET prompt_version = ? WHERE id = ?", (coach.PROMPT_VERSION, rid))
+            self.conn.commit()
+            self.assertFalse(group_ai.get_group_review(self.conn, rid)["stale"])
             checks = {x["coach_point"]: x for x in got["result"]["checks"]}
             self.assertEqual(len(checks), 6)
             self.assertEqual(checks["处方·每日练习"]["verdict"], "missing")
@@ -4286,6 +4312,118 @@ class ExtraRetentionApiTests(ExtraKeepHelpers, TempDataCase):
         self.assertFalse(d_new["is_worst"])
         self.assertEqual(d_new["extra_keep"], [])
         self.assertEqual(d_new["period_keep"], [])
+
+
+class ConclusionFirstReviewTests(unittest.TestCase):
+    """AI 复盘结论优先：提示词、输出上限与界面折叠。"""
+
+    ROOT = Path(__file__).resolve().parents[1]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.js = (cls.ROOT / "界面资源" / "界面.js").read_text(encoding="utf-8")
+        cls.css = (cls.ROOT / "界面资源" / "样式.css").read_text(encoding="utf-8")
+        cls.html = (cls.ROOT / "界面资源" / "首页.html").read_text(encoding="utf-8")
+
+    @staticmethod
+    def _js_fn(js, name, next_name):
+        start = js.index("function " + name + "(")
+        end = js.index("function " + next_name + "(", start)
+        return js[start:end]
+
+    def test_prompts_ask_for_conclusions_and_fewer_numbers(self):
+        self.assertEqual((ai.PROMPT_VERSION, ai.GUIDE_PROMPT_VERSION), (4, 5))
+        self.assertEqual((group_ai.GROUP_PROMPT_VERSION, group_ai.GROUP_GUIDE_PROMPT_VERSION), (2, 3))
+        self.assertEqual(coach.PROMPT_VERSION, 2)
+
+        ai_prompt = ai.SYSTEM_PROMPT
+        self.assertIn("结论先行", ai_prompt)
+        self.assertIn("数据从简", ai_prompt)
+        self.assertIn("issues 最多 3 条", ai_prompt)
+        self.assertIn("data_limits 最多 2 条", ai_prompt)
+        self.assertNotIn("每个问题必须引用具体的击杀号", ai_prompt)
+        for text in (ai.USER_INSTRUCTIONS, ai.GUIDE_USER_INSTRUCTIONS, ai.GUIDE_ADDENDUM):
+            self.assertIn("结论先行", text)
+
+        group_prompt = group_ai.GROUP_SYSTEM_PROMPT
+        self.assertIn("结论先行", group_prompt)
+        self.assertIn("findings：最多 4 条", group_prompt)
+        self.assertIn("actions：最多 3 条", group_prompt)
+        self.assertIn("不要按天报数", group_prompt)
+        self.assertNotIn("findings 最多 8 条", group_prompt)
+        for text in (group_ai.GROUP_USER_INSTRUCTIONS["selected"], group_ai.GROUP_USER_INSTRUCTIONS["period"], group_ai.GROUP_GUIDE_ADDENDUM):
+            self.assertIn("结论先行", text)
+
+        coach_prompt = coach.COACH_SYSTEM_PROMPT
+        self.assertIn("结论先行", coach_prompt)
+        self.assertIn("summary 2–3句、≤200字", coach_prompt)
+        self.assertIn("focus 最多4条", coach_prompt)
+        self.assertIn("结论先行", coach.COACH_USER_INSTRUCTIONS)
+
+    def test_result_limits_keep_reports_short(self):
+        single = ai.validate_result({
+            "summary": "结论",
+            "strengths": [{"title": f"好{i}", "evidence": "e"} for i in range(4)],
+            "issues": [{"title": f"问题{i}", "severity": "high", "evidence": "e", "cause": "c", "fix": "f"} for i in range(5)],
+            "drills": [{"name": f"练{i}", "how": "h", "metric": "m"} for i in range(5)],
+            "data_limits": ["a", "b", "c"],
+        })
+        self.assertEqual(
+            (len(single["strengths"]), len(single["issues"]), len(single["drills"]), len(single["data_limits"])),
+            (2, 3, 3, 2),
+        )
+        grouped = group_ai.validate_group_result({
+            "summary": "结论",
+            "findings": [{"kind": "pattern", "title": f"发现{i}", "interpretation": "说明", "evidence": "e", "confidence": "medium"} for i in range(6)],
+            "actions": [{"name": f"动作{i}", "how": "h", "metric": "m"} for i in range(5)],
+            "data_limits": ["a", "b", "c", "d", "e"],
+        })
+        self.assertEqual((len(grouped["findings"]), len(grouped["actions"]), len(grouped["data_limits"])), (4, 3, 3))
+        self.assertEqual(grouped["findings"][0]["interpretation"], "说明")
+        coached = coach.validate_result({
+            "summary": "结论",
+            "checks": [],
+            "focus": [{"title": f"重点{i}", "how": "h", "metric": "m"} for i in range(6)],
+            "data_limits": ["a", "b", "c", "d", "e"],
+        }, {"checklist": []})
+        self.assertEqual((len(coached["focus"]), len(coached["data_limits"])), (4, 3))
+
+    def test_report_render_keeps_conclusions_visible_and_folds_data(self):
+        self.assertIn("function reviewDataHtml(", self.js)
+        self.assertIn("function reviewLimitsHtml(", self.js)
+        self.assertIn("function reviewStaleLabel(", self.js)
+        self.assertIn("reviewStaleLabel(r)", self.js)
+        self.assertIn('<details class="review-data"><summary>查看数据依据</summary>', self.js)
+        self.assertIn('<details class="coach-limits review-limits">', self.js)
+        self.assertNotIn('<details class="review-data" open', self.js)
+
+        group_fn = self._js_fn(self.js, "groupReportBodyHtml", "groupReportCardHtml")
+        self.assertIn("关键发现", group_fn)
+        self.assertIn("reviewDataHtml(x.evidence)", group_fn)
+        self.assertIn("reviewLimitsHtml('数据边界'", group_fn)
+        self.assertNotIn('<span class="coach-label">证据</span>', group_fn)
+        self.assertLess(group_fn.index('coach-label">解读'), group_fn.index("reviewDataHtml(x.evidence)"))
+
+        single_fn = self._js_fn(self.js, "coachResultHtml", "updateCoachResult")
+        self.assertIn("reviewDataHtml(x.evidence)", single_fn)
+        self.assertIn("reviewLimitsHtml('这份复盘看不到什么'", single_fn)
+        self.assertNotIn('<span class="coach-label">证据</span>', single_fn)
+        issues_src = single_fn[single_fn.index("const issues ="):single_fn.index("const drills =")]
+        self.assertLess(issues_src.index("怎么改"), issues_src.index("reviewDataHtml(x.evidence)"))
+
+        check_fn = self._js_fn(self.js, "coachCheckHtml", "coachCompareReportBodyHtml")
+        self.assertIn("reviewDataHtml(x.evidence)", check_fn)
+        self.assertNotIn("<span>依据</span>", check_fn)
+        self.assertLess(check_fn.index("下一步"), check_fn.index("reviewDataHtml(x.evidence)"))
+        compare_fn = self._js_fn(self.js, "coachCompareReportBodyHtml", "currentCoachCompareReport")
+        self.assertIn("reviewLimitsHtml('这份对照看不到什么'", compare_fn)
+
+        self.assertIn(".review-data > summary", self.css)
+        self.assertIn(".review-data[open] > summary::before", self.css)
+        self.assertIn(".review-limits > summary", self.css)
+        self.assertIn("border-left: 3px solid var(--accent)", self.css)
+        versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
+        self.assertEqual(versions, ["20261228-conclusion", "20261228-conclusion"])
 
 
 class LongCopyContrastTests(unittest.TestCase):
