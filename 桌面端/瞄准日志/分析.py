@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from . import 数据库 as db, 导入 as importer, 时间工具 as timeutil
+from . import 数据库 as db, 周期 as periods, 导入 as importer, 时间工具 as timeutil
 
 GAME_LABELS = {"aimlabs": "Aimlabs", "kovaaks": "KovaaK's"}
 PERIOD_LABELS = {"day": "日", "week": "周", "month": "月", "year": "年"}
@@ -111,6 +111,7 @@ def hydrate_rounds(conn: sqlite3.Connection, rows: list[sqlite3.Row], *, with_ex
             "state": m["state"],
         }
     highs, lows = compute_extrema(conn) if with_extrema else (set(), set())
+    first_records = periods.first_record_ids(conn) if with_extrema else set()
     out: list[dict] = []
     for r in rows:
         d = dict(r)
@@ -136,6 +137,9 @@ def hydrate_rounds(conn: sqlite3.Connection, rows: list[sqlite3.Row], *, with_ex
         d["auto_keep"] = [x for x in dict.fromkeys([*d["auto_keep"], *period_keep, *extra_keep])]
         d["is_best"] = "best" in d["auto_keep"]
         d["is_worst"] = "worst" in d["auto_keep"]
+        # 首条已确认分数仍是 pb_breakthrough 保留原因；界面据此把它显示为「首次纪录」，
+        # 后续真正刷新最高分的局才显示「突破」（纯展示派生，不改变保留/清理规则）。
+        d["is_first_record"] = int(r["id"]) in first_records
         d["favorite"] = bool(d.get("pinned"))
         d["score_value"] = d["score"] if d.get("score_state") == "confirmed" else None
         out.append(d)

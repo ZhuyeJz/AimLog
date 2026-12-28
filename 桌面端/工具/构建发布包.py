@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DESKTOP = ROOT / "桌面端"
-VERSION = "0.6.9"
+VERSION = "0.6.10"
 SLUG = f"瞄准日志-{VERSION}-Windows64位"
 RUNTIME_ZIP = ROOT / "运行时" / "Python3.13.7嵌入式运行时.zip"
 
@@ -91,7 +91,7 @@ def build() -> None:
         "sha256": digest,
         "released_at": time.strftime("%Y-%m-%d"),
         "min_os": "Windows 10 / 11 x64",
-        "notes": "0.6.9：本机训练法支持可选的「教练示范视频精讲」——在训练法详情页直接看示范视频，按时间线章节跳转，对照关键帧与逐帧拆解，并有实时 PB / 近 20 局中位数对照与不改变教练局数的照练处方；视频、章节与关键帧只保存在本机教练资料，不随安装包或公开仓库分发。同时新增训练法媒体白名单与视频 Range 播放、收紧 /media/ 目录边界、修复后缀 Range。保留 0.6.8 的周/日目标与项目平均分、0.6.7 的最低极值配色、0.6.6 的自动复盘及此前全部功能。",
+        "notes": "0.6.10：区分「首次纪录」与「突破」——每个项目首条已确认成绩在保留规则里仍按历史最高分突破规则保护，但界面标签改为「首次纪录」；之后只有严格超过此前最高分的对局才显示「突破」。覆盖记录列表、对局详情（自动保留原因）与总览最近对局；保留、清理规则不变。保留 0.6.9 的训练法视频精讲、0.6.8 的周/日目标与项目平均分、0.6.7 的最低极值配色、0.6.6 的自动复盘及此前全部功能。",
     }
     (releases / "版本清单.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 

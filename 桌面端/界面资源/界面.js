@@ -129,10 +129,15 @@ const KEEP_REASON_LABEL = {
   recent: '最近训练',
 };
 const EXTRA_KEEP_CARDS = [
-  { key: 'breakthroughs', title: '历史最高分突破', badge: '每次刷新纪录都保留', desc: '每个项目每次严格超过此前最高分的对局都会长期保留，包括以前的和以后的突破。每个项目的首个已确认分数算首次纪录；之后必须严格大于此前最高分（同分不算）。是否破纪录按项目全部已确认分数判断（没有录像的旧高分也算基线）；只保留其中现在仍有录像的局，已清理或本来没有录像的不会补回视频。' },
+  { key: 'breakthroughs', title: '历史最高分突破', badge: '每次刷新纪录都保留', desc: '每个项目每次严格超过此前最高分的对局都会长期保留，包括以前的和以后的突破。每个项目的首个已确认分数算首次纪录（界面标为「首次纪录」）；之后必须严格大于此前最高分才标「突破」（同分不算），两者都按本规则保留。是否破纪录按项目全部已确认分数判断（没有录像的旧高分也算基线）；只保留其中现在仍有录像的局，已清理或本来没有录像的不会补回视频。' },
   { key: 'daily_best', title: '每日项目最佳（锁定）', badge: '每天每项目自动锁定一局', desc: '每个项目每个自然日只保留当天已确认分数中的最高分那一局，自动长期保护（按规则锁定，不是手动收藏）。与分数走势图（全部范围）的“每日最佳”同口径：如果当天最高分那局没有录像，不会用更低分的录像顶替；同分取最早。只保留最高，不含最低；改分、删局或补录后重新判断。' },
 ];
 function keepReasonLabel(k) { return KEEP_REASON_LABEL[k] || k; }
+function keepReasonLabelFor(r, k) {
+  // 首条已确认分数仍属于 pb_breakthrough 保留链，但界面显示为「首次纪录」而非「突破」。
+  if (k === 'pb_breakthrough' && r?.is_first_record) return '首次纪录';
+  return keepReasonLabel(k);
+}
 function extraKeepKeys(r) {
   const direct = Array.isArray(r.extra_keep) ? r.extra_keep : [];
   if (direct.length) return direct;
@@ -152,7 +157,11 @@ function keepReasonTags(r, compact = false) {
     out.push(`<span class="tag-muted tag-extreme${low ? ' tag-extreme-worst' : ''}" title="${esc(keepReasonLabel(raw))}">${name}${low ? '最低' : high ? '最高' : '极值'}</span>`);
   }
   for (const x of extraKeepKeys(r)) {
-    out.push(`<span class="tag-muted tag-extreme extra-keep-tag" title="${esc(keepReasonLabel(x))}">${compact ? (x === 'pb_breakthrough' ? '突破' : '每日最佳') : esc(keepReasonLabel(x))}</span>`);
+    const first = x === 'pb_breakthrough' && Boolean(r.is_first_record);
+    const title = first ? '项目首个已确认分数（首次纪录）' : keepReasonLabel(x);
+    const text = first ? '首次纪录' : keepReasonLabel(x);
+    const shortText = x === 'pb_breakthrough' ? (first ? '首次纪录' : '突破') : '每日最佳';
+    out.push(`<span class="tag-muted tag-extreme extra-keep-tag" title="${esc(title)}">${compact ? shortText : esc(text)}</span>`);
   }
   return out.join('');
 }
@@ -2239,7 +2248,7 @@ function renderRoundModal(r) {
           <div><span>来源</span><span>${esc(sourceLabel(r.source))}</span></div><div><span>状态</span><span>${esc(stateLabel(r.score_state || 'missing'))}</span></div>
           <div><span>开始</span><span>${esc(fmtDateTime(r.started_at))}</span></div><div><span>结束</span><span>${esc(fmtDateTime(r.ended_at))}</span></div>
           <div><span>录像</span><span>${r.video_state === 'available' ? '可播放' : r.video_state === 'removed' ? '已清理' : '无'}</span></div><div><span>收藏</span><span>${r.pinned ? '是（不会自动清理）' : '否'}</span></div>
-          ${r.auto_keep?.length ? `<div><span>自动保留</span><span>${r.auto_keep.map(keepReasonLabel).join('、')}</span></div>` : ''}
+          ${r.auto_keep?.length ? `<div><span>自动保留</span><span>${r.auto_keep.map(x => keepReasonLabelFor(r, x)).join('、')}</span></div>` : ''}
           ${configEntries.map(([k, v]) => `<div><span>${esc(cfgLabels[k] || k)}</span><span>${esc(String(v))}</span></div>`).join('')}
         </div></div>
         ${changes ? `<details class="detail-section"><summary class="muted small" style="cursor:pointer">修改记录（最近 ${Math.min(6, r.changes.length)} 条）</summary><div class="changes-list" style="margin-top:7px">${changes}</div></details>` : ''}

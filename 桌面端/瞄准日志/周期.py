@@ -234,6 +234,27 @@ def record_breakthroughs(conn: sqlite3.Connection, *, game: str | None = None) -
     return items
 
 
+def first_record_ids(conn: sqlite3.Connection) -> set[int]:
+    """每个项目“首条纪录”的对局 id（与 ``record_breakthroughs`` 同一口径）。
+
+    只看已确认且分数非空的局，按项目分组、``ended_at, id`` 升序取第一条；
+    未确认/缺分数的局不参与，不同项目/游戏互不影响。首条纪录在保留规则里仍属于
+    ``pb_breakthrough``，界面单独标为「首次纪录」；之后的局只有严格超过此前最高分
+    才算「突破」。本函数只做展示归类，不改变保留/清理判定。
+    """
+    rows = conn.execute(
+        """
+        SELECT id, project_id FROM rounds
+        WHERE score_state = 'confirmed' AND score IS NOT NULL
+        ORDER BY project_id, ended_at, id
+        """
+    ).fetchall()
+    first: dict[int, int] = {}
+    for r in rows:
+        first.setdefault(int(r["project_id"]), int(r["id"]))
+    return set(first.values())
+
+
 def breakthrough_index(conn: sqlite3.Connection) -> dict[str, Any]:
     """每个项目的“历史最高分突破”及其可保留原因。
 

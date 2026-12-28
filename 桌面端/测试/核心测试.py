@@ -1493,7 +1493,7 @@ class VideoBreakdownUiTests(unittest.TestCase):
                        ".vb-frames {", ".vb-compare {", ".vb-practice {", ".vb-missing {", ".guide-entry-video {"):
             self.assertIn(needle, css)
         self.assertIn("--body", css[css.index(".vb-summary"):css.index(".vb-summary") + 200])
-        self.assertEqual(html.count("?v=20261228-videoguide"), 2)
+        self.assertEqual(html.count("?v=20261228-firstrecord"), 2)
 
 
 class RawInputActionTests(TempDataCase):
@@ -6519,7 +6519,7 @@ class ConclusionFirstReviewTests(unittest.TestCase):
         self.assertIn(".review-limits > summary", self.css)
         self.assertIn("border-left: 3px solid var(--accent)", self.css)
         versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
-        self.assertEqual(versions, ["20261228-videoguide", "20261228-videoguide"])
+        self.assertEqual(versions, ["20261228-firstrecord", "20261228-firstrecord"])
 
 
 class LongCopyContrastTests(unittest.TestCase):
@@ -6781,7 +6781,7 @@ class AutoReviewUiTests(unittest.TestCase):
         self.assertIn("-webkit-line-clamp: 2", self.css)
         self.assertIn("grid-template-columns: repeat(6, minmax(0, 1fr))", self.css)
         versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
-        self.assertEqual(versions, ["20261228-videoguide", "20261228-videoguide"])
+        self.assertEqual(versions, ["20261228-firstrecord", "20261228-firstrecord"])
 
 
 class ExtremeTagColorTests(unittest.TestCase):
@@ -6832,7 +6832,7 @@ class ExtremeTagColorTests(unittest.TestCase):
         self.assertTrue(plain)
         self.assertTrue(all("最低" not in text for text in plain), plain)
         versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
-        self.assertEqual(versions, ["20261228-videoguide", "20261228-videoguide"])
+        self.assertEqual(versions, ["20261228-firstrecord", "20261228-firstrecord"])
 
 
 class GoalTests(TempDataCase):
@@ -7176,7 +7176,109 @@ class GoalUiTests(unittest.TestCase):
         self.assertIn("max-width: 560px", self.css)
         self.assertIn('id="toast-root" class="toast-root"', self.html, "浮层里的添加/删除提示需要可定位的 toast 容器")
         versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
-        self.assertEqual(versions, ["20261228-videoguide", "20261228-videoguide"])
+        self.assertEqual(versions, ["20261228-firstrecord", "20261228-firstrecord"])
+
+
+class FirstRecordLabelTests(ExtraKeepHelpers, TempDataCase):
+    """「首次纪录」与「突破」区分：首条已确认分数仍按 pb_breakthrough 保留，但只标首次纪录。"""
+
+    def test_first_record_flag_and_labels_follow_confirmed_chain(self):
+        self._ready(mode="extremes", grace="1")
+        a1 = self.add_round("fr:a1", project="Wide Wall", score=68, ended="2026-12-26T17:39:16+08:00")
+        a2 = self.add_round("fr:a2", project="Wide Wall", score=73, ended="2026-12-26T17:40:25+08:00")
+        a3 = self.add_round("fr:a3", project="Wide Wall", score=70, ended="2026-12-26T17:41:25+08:00")
+        # 项目 B：更早的首条纪录没有录像，仍是后续突破的基线；后来的 120 是突破但不是首条纪录。
+        b0 = self.add_round("fr:b0", project="Other", score=100, ended="2026-12-20T10:00:00+08:00", video=False)
+        b1 = self.add_round("fr:b1", project="Other", score=120, ended="2026-12-26T18:00:00+08:00")
+        # 未确认（pending）与缺分数（missing）即使时间更早，也不参与首条纪录与突破链。
+        p0 = self.add_round("fr:p0", project="Wide Wall", score=200, ended="2026-12-25T10:00:00+08:00", score_state="pending", state="pending")
+        m0 = self.add_round("fr:m0", project="Wide Wall", score=None, ended="2026-12-24T10:00:00+08:00")
+
+        retention.set_keep_options(self.conn, breakthroughs=True)
+        retention.apply(self.conn, allow_delete=False)
+        rows = {int(x["id"]): x for x in analytics.query_rounds(self.conn, limit=100)}
+
+        self.assertTrue(rows[a1]["is_first_record"])
+        self.assertIn("pb_breakthrough", rows[a1]["auto_keep"])
+        self.assertTrue(rows[a1]["is_worst"])
+        self.assertFalse(rows[a2]["is_first_record"])
+        self.assertIn("pb_breakthrough", rows[a2]["auto_keep"])
+        self.assertTrue(rows[a2]["is_best"])
+        self.assertFalse(rows[a3]["is_first_record"])
+        self.assertNotIn("pb_breakthrough", rows[a3]["auto_keep"])
+        self.assertTrue(rows[b0]["is_first_record"])
+        self.assertNotIn("pb_breakthrough", rows[b0]["auto_keep"])
+        self.assertFalse(rows[b1]["is_first_record"])
+        self.assertIn("pb_breakthrough", rows[b1]["auto_keep"])
+        self.assertFalse(rows[p0]["is_first_record"])
+        self.assertFalse(rows[m0]["is_first_record"])
+
+        # 保留/清理规则不变：首条纪录与真正的突破仍在名单中；首条纪录 a1 同时是「首次纪录」和当前最低。
+        labels, plan = self._labels()
+        self.assertEqual(labels[a1], ["worst", "pb_breakthrough"])
+        self.assertEqual(labels[a2], ["best", "pb_breakthrough"])
+        # b1 是项目 B 唯一有录像的局，所以同时是当前最高/最低；但它的首条纪录是更早的无录像 b0，故不是「首次纪录」。
+        self.assertEqual(labels[b1], ["best", "worst", "pb_breakthrough"])
+        self.assertEqual(plan["counts"]["pb_breakthrough"], 3)
+        # 对局详情（get_round）也带同一派生标记。
+        self.assertTrue(analytics.get_round(self.conn, a1)["is_first_record"])
+        self.assertFalse(analytics.get_round(self.conn, a2)["is_first_record"])
+
+    def test_backfilled_earlier_round_becomes_first_record_and_old_first_is_breakthrough(self):
+        self._ready(mode="extremes", grace="1")
+        r1 = self.add_round("bf:r1", project="Alpha", score=100, ended="2026-12-26T10:00:00+08:00")
+        r2 = self.add_round("bf:r2", project="Alpha", score=120, ended="2026-12-26T11:00:00+08:00")
+        retention.set_keep_options(self.conn, breakthroughs=True)
+        retention.apply(self.conn, allow_delete=False)
+        rows = {int(x["id"]): x for x in analytics.query_rounds(self.conn, limit=100)}
+        self.assertTrue(rows[r1]["is_first_record"])
+        self.assertFalse(rows[r2]["is_first_record"])
+
+        # 补录一局更早日期的 50 分：它成为首条纪录；r1(100) 与 r2(120) 都变成真正的「突破」。
+        r0 = self.add_round("bf:r0", project="Alpha", score=50, ended="2026-12-20T10:00:00+08:00")
+        retention.apply(self.conn, allow_delete=False)
+        rows = {int(x["id"]): x for x in analytics.query_rounds(self.conn, limit=100)}
+        self.assertTrue(rows[r0]["is_first_record"])
+        self.assertFalse(rows[r1]["is_first_record"])
+        self.assertFalse(rows[r2]["is_first_record"])
+        self.assertEqual([x for x in (r0, r1, r2) if "pb_breakthrough" in rows[x]["auto_keep"]], [r0, r1, r2])
+
+
+class FirstRecordTagTests(unittest.TestCase):
+    """前端：首条纪录标签显示「首次纪录」，真正刷新纪录才显示「突破」。"""
+
+    ROOT = Path(__file__).resolve().parents[1]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.js = (cls.ROOT / "界面资源" / "界面.js").read_text(encoding="utf-8")
+        cls.html = (cls.ROOT / "界面资源" / "首页.html").read_text(encoding="utf-8")
+
+    @staticmethod
+    def _js_fn(js, name, next_name):
+        start = js.index("function " + name + "(")
+        end = js.index("function " + next_name + "(", start)
+        return js[start:end]
+
+    def test_helper_distinguishes_first_record_from_breakthrough(self):
+        helper = self._js_fn(self.js, "keepReasonLabelFor", "extraKeepKeys")
+        self.assertIn("k === 'pb_breakthrough' && r?.is_first_record", helper)
+        self.assertIn("return '首次纪录'", helper)
+        self.assertTrue(helper.rstrip().endswith("return keepReasonLabel(k);\n}") or "return keepReasonLabel(k);" in helper)
+
+        keep = self._js_fn(self.js, "keepReasonTags", "keepTags")
+        self.assertIn("const first = x === 'pb_breakthrough' && Boolean(r.is_first_record);", keep)
+        self.assertIn("const title = first ? '项目首个已确认分数（首次纪录）' : keepReasonLabel(x);", keep)
+        self.assertIn("const text = first ? '首次纪录' : keepReasonLabel(x);", keep)
+        self.assertIn("const shortText = x === 'pb_breakthrough' ? (first ? '首次纪录' : '突破') : '每日最佳';", keep)
+        self.assertIn("${compact ? shortText : esc(text)}", keep)
+
+    def test_detail_and_settings_copy_use_first_record(self):
+        self.assertIn("r.auto_keep.map(x => keepReasonLabelFor(r, x)).join('、')", self.js)
+        self.assertIn("界面标为「首次纪录」", self.js)
+        self.assertIn("才标「突破」", self.js)
+        versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
+        self.assertEqual(versions, ["20261228-firstrecord", "20261228-firstrecord"])
 
 
 if __name__ == "__main__":

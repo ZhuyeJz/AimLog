@@ -20,7 +20,7 @@ async function loadRelease() {
     if (hero) hero.textContent = `最新版本 ${m.version} · ${m.released_at} · ${formatBytes(m.size)} · Windows 10 / 11 x64`;
   } catch (err) {
     const hero = document.getElementById('hero-release');
-    if (hero) hero.textContent = '当前版本 0.6.9 · Windows 10 / 11 x64（版本清单读取失败，请刷新重试）';
+    if (hero) hero.textContent = '当前版本 0.6.10 · Windows 10 / 11 x64（版本清单读取失败，请刷新重试）';
   }
 }
 
