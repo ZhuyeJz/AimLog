@@ -140,10 +140,15 @@ function extraKeepKeys(r) {
 function keepReasonTags(r, compact = false) {
   const out = [];
   if (r.is_best) out.push(`<span class="tag-muted tag-extreme" title="项目当前最高分录像">${compact ? '最高' : '最高分录像'}</span>`);
-  if (r.is_worst) out.push(`<span class="tag-muted tag-extreme" title="项目当前最低分录像">${compact ? '最低' : '最低分录像'}</span>`);
+  if (r.is_worst) out.push(`<span class="tag-muted tag-extreme tag-extreme-worst" title="项目当前最低分录像">${compact ? '最低' : '最低分录像'}</span>`);
   for (const x of r.period_keep || []) {
-    const pt = String(x).split('_')[0];
-    out.push(`<span class="tag-muted tag-extreme" title="${esc(keepReasonLabel(x))}">${pt === 'day' ? '日' : pt === 'week' ? '周' : '月'}极值</span>`);
+    const raw = String(x);
+    const pt = raw.split('_')[0];
+    const low = raw.endsWith('_worst');
+    const high = raw.endsWith('_best');
+    const name = pt === 'day' ? '日' : pt === 'week' ? '周' : '月';
+    // 周期极值区分最高/最低：最低用红色系，最高保持绿色；未知后缀保留旧文案。
+    out.push(`<span class="tag-muted tag-extreme${low ? ' tag-extreme-worst' : ''}" title="${esc(keepReasonLabel(raw))}">${name}${low ? '最低' : high ? '最高' : '极值'}</span>`);
   }
   for (const x of extraKeepKeys(r)) {
     out.push(`<span class="tag-muted tag-extreme extra-keep-tag" title="${esc(keepReasonLabel(x))}">${compact ? (x === 'pb_breakthrough' ? '突破' : '每日最佳') : esc(keepReasonLabel(x))}</span>`);
@@ -525,7 +530,7 @@ function recentRow(r) {
   else if (r.status === 'incomplete') tags.push('<span class="tag-muted">缺分数</span>');
   if (r.pinned) tags.push('<span class="tag-muted tag-pin">已收藏</span>');
   if (r.is_best) tags.push('<span class="tag-muted tag-extreme">最高</span>');
-  if (r.is_worst) tags.push('<span class="tag-muted tag-extreme">最低</span>');
+  if (r.is_worst) tags.push('<span class="tag-muted tag-extreme tag-extreme-worst">最低</span>');
   if (!r.video_state || r.video_state === 'none') tags.push('<span class="tag-muted">无视频</span>');
   return `<li><div class="recent-row" data-round="${r.id}" tabindex="0" role="button">
     <div class="date-badge"><div class="d">${esc(dd)}</div><div class="m">${esc(mm)} 月</div></div>

@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DESKTOP = ROOT / "桌面端"
-VERSION = "0.6.6"
+VERSION = "0.6.7"
 SLUG = f"瞄准日志-{VERSION}-Windows64位"
 RUNTIME_ZIP = ROOT / "运行时" / "Python3.13.7嵌入式运行时.zip"
 
@@ -91,7 +91,7 @@ def build() -> None:
         "sha256": digest,
         "released_at": time.strftime("%Y-%m-%d"),
         "min_os": "Windows 10 / 11 x64",
-        "notes": "0.6.6：新增自动复盘——按项目分别触发（每个项目自定义每 N 局，可多条）或所有项目合计每 N 局，达到局数后自动把最近一批已完成的对局交给 DeepSeek 复盘；可从本机训练法导入每项局数，默认关闭、开启时确认自动计费，默认高峰等待空闲时段，录制/游戏前台时让路。AI 复盘新增「自动复盘」页签；总览把「今日有效成绩」换成「最近 AI 复盘报告」卡（显示最近一份报告的总体结论，点击直达），并重排六张统计卡。保留 0.6.5 的“结论先行、数据从简”与此前全部功能。",
+        "notes": "0.6.7：修复最低极值标签颜色——「最低」「最低分录像」以及日/周/月最低极值不再使用绿色，统一改为红色系；最高分/日周月最高、历史突破与每日最佳仍保持绿色；周期标签明确区分「日/周/月最高」与「日/周/月最低」。覆盖记录列表、对局详情与总览最近对局；保留 0.6.6 的自动复盘与最近 AI 复盘报告卡及此前全部功能。",
     }
     (releases / "版本清单.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 

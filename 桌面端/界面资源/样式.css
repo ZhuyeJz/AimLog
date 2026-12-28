@@ -358,6 +358,8 @@ input.input::placeholder, textarea.input::placeholder { color: var(--faint); }
 .tag-muted { display: inline-flex; align-items: center; padding: 1px 7px; line-height: 17px; border-radius: 999px; border: 1px solid var(--border); background: var(--card-2); color: var(--muted); font-size: 10px; white-space: nowrap; }
 .tag-pin { color: var(--blue); border-color: rgba(76,154,255,.3); background: rgba(76,154,255,.08); }
 .tag-extreme { color: var(--good); border-color: rgba(124,232,184,.3); background: var(--good-bg); }
+/* 最低/最差极值（项目最低、日/周/月最低）统一用红色系，与最高分的绿色区分。 */
+.tag-extreme-worst { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 34%, transparent); background: color-mix(in srgb, var(--bad) 10%, transparent); }
 
 .project-list { display: flex; flex-direction: column; }
 .project-item { display: flex; flex-direction: column; gap: 7px; padding: 10px 0; border-top: 1px solid var(--row-border); cursor: pointer; }

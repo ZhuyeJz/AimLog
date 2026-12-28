@@ -6186,7 +6186,7 @@ class ConclusionFirstReviewTests(unittest.TestCase):
         self.assertIn(".review-limits > summary", self.css)
         self.assertIn("border-left: 3px solid var(--accent)", self.css)
         versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
-        self.assertEqual(versions, ["20261228-autoreview", "20261228-autoreview"])
+        self.assertEqual(versions, ["20261228-extremecolor", "20261228-extremecolor"])
 
 
 class LongCopyContrastTests(unittest.TestCase):
@@ -6448,7 +6448,58 @@ class AutoReviewUiTests(unittest.TestCase):
         self.assertIn("-webkit-line-clamp: 2", self.css)
         self.assertIn("grid-template-columns: repeat(6, minmax(0, 1fr))", self.css)
         versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
-        self.assertEqual(versions, ["20261228-autoreview", "20261228-autoreview"])
+        self.assertEqual(versions, ["20261228-extremecolor", "20261228-extremecolor"])
+
+
+class ExtremeTagColorTests(unittest.TestCase):
+    """最低/最差极值标签统一用红色系，最高仍为绿色；周期极值区分最高/最低。"""
+
+    ROOT = Path(__file__).resolve().parents[1]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.js = (cls.ROOT / "界面资源" / "界面.js").read_text(encoding="utf-8")
+        cls.css = (cls.ROOT / "界面资源" / "样式.css").read_text(encoding="utf-8")
+        cls.html = (cls.ROOT / "界面资源" / "首页.html").read_text(encoding="utf-8")
+
+    @staticmethod
+    def _js_fn(js, name, next_name):
+        start = js.index("function " + name + "(")
+        end = js.index("function " + next_name + "(", start)
+        return js[start:end]
+
+    def test_css_keeps_best_green_and_marks_worst_red(self):
+        best = re.search(r"^\.tag-extreme\s*\{([^}]*)\}", self.css, re.M).group(1)
+        self.assertIn("var(--good)", best)
+        worst = re.search(r"^\.tag-extreme-worst\s*\{([^}]*)\}", self.css, re.M)
+        self.assertIsNotNone(worst, "需新增最低极值的红色样式")
+        self.assertIn("var(--bad)", worst.group(1))
+        self.assertNotIn("var(--good)", worst.group(1))
+        # 深/浅主题都必须定义 --bad，红色系标签才能在两套主题下都可用。
+        self.assertEqual(len(re.findall(r"--bad:", self.css)), 2)
+
+    def test_keep_reason_tags_color_every_lowest_extreme(self):
+        keep = self._js_fn(self.js, "keepReasonTags", "keepTags")
+        self.assertIn('tag-extreme tag-extreme-worst" title="项目当前最低分录像"', keep)
+        self.assertNotIn('<span class="tag-muted tag-extreme" title="项目当前最低分录像">', keep)
+        self.assertIn("raw.endsWith('_worst')", keep)
+        self.assertIn("raw.endsWith('_best')", keep)
+        self.assertIn("${low ? ' tag-extreme-worst' : ''}", keep)
+        self.assertIn("${name}${low ? '最低' : high ? '最高' : '极值'}", keep)
+        self.assertIn('<span class="tag-muted tag-extreme" title="项目当前最高分录像">', keep)
+
+    def test_overview_recent_row_uses_red_for_worst(self):
+        recent = self._js_fn(self.js, "recentRow", "aiReviewKindLabel")
+        self.assertIn('if (r.is_best) tags.push(\'<span class="tag-muted tag-extreme">最高</span>\');', recent)
+        self.assertIn('if (r.is_worst) tags.push(\'<span class="tag-muted tag-extreme tag-extreme-worst">最低</span>\');', recent)
+
+    def test_no_literal_lowest_tag_left_green(self):
+        # 静态写死的纯绿色 .tag-extreme 标签里不再出现“最低”；最低只能走带 -worst 的红色类。
+        plain = re.findall(r'<span class="tag-muted tag-extreme">([^<]*)</span>', self.js)
+        self.assertTrue(plain)
+        self.assertTrue(all("最低" not in text for text in plain), plain)
+        versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
+        self.assertEqual(versions, ["20261228-extremecolor", "20261228-extremecolor"])
 
 
 if __name__ == "__main__":

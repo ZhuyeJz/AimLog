@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 from . import 分析 as analytics, 录制 as capture, 数据库 as db, 数据迁移 as datamove, 导入 as importer, 文字识别 as ocr, 路径 as paths, 录像保留 as retention, 时间工具 as timeutil, AI复盘 as ai, 对比复盘 as group_ai, 局内表现 as performance, 训练法 as guides, 动作分析 as action, 教练对照 as coach, 自动复盘 as auto_review
 
-APP_VERSION = "0.6.6"
+APP_VERSION = "0.6.7"
 DEFAULT_PORT = 52731
 _quit_callback: Callable[[], None] | None = None
 _server_ref: "AimLogHTTPServer | None" = None
