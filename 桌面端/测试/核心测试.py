@@ -4,6 +4,7 @@ import json
 import os
 import array
 import io
+import inspect
 import re
 import sqlite3
 import struct
@@ -23,7 +24,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from 瞄准日志 import 分析 as analytics, 录制 as capture, 数据库 as db, 数据迁移 as datamove, 导入 as importer, 文字识别 as ocr, 服务 as service, 路径 as paths, 录像保留 as retention, 时间工具 as timeutil, AI复盘 as ai, 枪声计时 as gun, 峰谷价 as pricing, 周期 as cycle, 对比复盘 as group_ai, 局内表现 as performance, 桌面 as desktop, 训练法 as guides, 动作分析 as action, 鼠标输入 as rawinput, 教练对照 as coach  # noqa: E402
+from 瞄准日志 import 分析 as analytics, 录制 as capture, 数据库 as db, 数据迁移 as datamove, 导入 as importer, 文字识别 as ocr, 服务 as service, 路径 as paths, 录像保留 as retention, 时间工具 as timeutil, AI复盘 as ai, 枪声计时 as gun, 峰谷价 as pricing, 周期 as cycle, 对比复盘 as group_ai, 局内表现 as performance, 桌面 as desktop, 训练法 as guides, 动作分析 as action, 鼠标输入 as rawinput, 教练对照 as coach, 自动复盘 as auto_review  # noqa: E402
 
 
 class DataDirDefaultTests(unittest.TestCase):
@@ -945,7 +946,7 @@ class TrainingGuideTests(TempDataCase):
         self.conn.execute("UPDATE meta SET value='5' WHERE key='schema_version'")
         self.conn.commit()
         db.init_db()
-        self.assertEqual(self.conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], "6")
+        self.assertEqual(self.conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], str(db.SCHEMA_VERSION))
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM rounds").fetchone()[0], before)
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM training_reflections").fetchone()[0], 0)
         self.assertEqual(self.conn.execute("PRAGMA foreign_key_check").fetchall(), [])
@@ -2841,6 +2842,1768 @@ class CoachComparisonTests(TempDataCase):
         self.assertFalse(group_ai.get_group_review(self.conn, plain_id)["stale"])
 
 
+class AutoReviewFixtureMixin:
+    """自动复盘/最新报告测试共用夹具：只用通用项目名，便于公开仓库复用。"""
+
+    GUIDE_ID = "auto-guide"
+    P_GRID = "Gridshot Ultimate (60 sec)"
+    P_SMOOTH = "smoothbot Voltaic"
+    P_SMOOTH_LOCAL = "ｓｍｏｏｔｈｂｏｔ Ｖｏｌｔａｉｃ"
+    P_WIDE = "Wide Wall 3"
+    P_PRESSURE = "Pressure Aiming 7"
+    KEY = "sk-auto-unit-test-secret-1234567890"
+    CATALOG = [
+        {"id": "deepseek-flash", "name": "Flash", "effort_levels": ["low", "high"], "default_effort": "high", "context_window": 128000},
+        {"id": "deepseek-v4-pro", "name": "Pro", "effort_levels": ["low", "high", "max"], "default_effort": "high", "context_window": 128000},
+    ]
+
+    def _pack(self):
+        return {
+            "schema": guides.GUIDE_SCHEMA, "id": self.GUIDE_ID, "version": "test-1",
+            "title": "测试自动复盘训练法", "subtitle": "仅本机测试资料", "summary": "先看清，再移动。",
+            "tasks": [
+                {"key": "gridshot", "label": "gridshot · 60 秒", "game": "kovaaks", "aliases": [self.P_GRID]},
+                {"key": "smooth", "label": "smoothbot Voltaic", "game": "kovaaks", "aliases": [self.P_SMOOTH]},
+                {"key": "pressure", "label": "pressure · 30 秒", "game": "kovaaks", "aliases": [self.P_PRESSURE]},
+            ],
+            "routine": [{
+                "title": "每日练习",
+                "steps": [
+                    {"kind": "rounds", "task": "gridshot", "count": 20, "note": "先确认"},
+                    {"kind": "rest", "text": "休息 5–10 分钟"},
+                    {"kind": "rounds", "task": "gridshot", "count": 20},
+                    {"kind": "rounds", "task": "smooth", "count": 30},
+                    {"kind": "rounds", "task": "pressure", "count": 10},
+                ],
+            }],
+            "weekly": {
+                "title": "每周一次 · 每周清单", "playlist": "示例训练计划", "note": "按已导入记录统计。",
+                "items": [{"key": "ww", "label": self.P_WIDE, "game": "kovaaks", "aliases": [self.P_WIDE], "count": 2}],
+            },
+            "review": {"title": "练完回看", "intro": "写自己的观察。", "steps": ["选最好的一局", "选走神的一局"]},
+            "source_notes": [{"title": "训练说明", "source": "测试原文", "text": "先看清目标，再移动；停稳后再点。"}],
+        }
+
+    def _install_guide(self, **overrides):
+        root = paths.get_data_dir() / guides.GUIDE_DIRNAME
+        root.mkdir(parents=True, exist_ok=True)
+        data = self._pack()
+        data.update(overrides)
+        path = root / "自动复盘测试资料.json"
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def _configured(self, model=None, effort=None):
+        with mock.patch.object(ai, "fetch_models", return_value=self.CATALOG):
+            ai.save_key(self.conn, self.KEY)
+        if model:
+            ai.set_preferences(self.conn, model, effort or "high")
+        return ai.get_config(self.conn)
+
+    def _project_id(self, name, game="kovaaks"):
+        row = self.conn.execute("SELECT id FROM projects WHERE game = ? AND name = ?", (game, name)).fetchone()
+        self.assertIsNotNone(row, f"项目不存在：{game}/{name}")
+        return int(row["id"])
+
+    def _add(self, uid, project=None, *, game="kovaaks", score=100.0, ended=None, video=False, state="confirmed"):
+        return self.add_round(uid, game=game, project=project or self.P_GRID, score=score,
+                              ended=ended or "2026-12-28T10:00:00+08:00", video=video, state=state)
+
+    def _add_series(self, prefix, count, project=None, *, game="kovaaks", base="2026-12-28T10:00:00+08:00",
+                    score_base=100.0, video=False):
+        start = datetime.fromisoformat(base)
+        out = []
+        for i in range(count):
+            out.append(self._add(f"{prefix}:{i}", project, game=game, score=score_base + i,
+                                 ended=(start + timedelta(minutes=3 * i)).isoformat(), video=video))
+        return out
+
+
+class AutoReviewTests(AutoReviewFixtureMixin, TempDataCase):
+    """自动复盘：schema7、规则基线、触发批次、门控、训练法导入、证据与报告生命周期。"""
+
+    PEAK = datetime(2026, 12, 28, 10, 0, tzinfo=pricing.BEIJING)     # 周一 10:00 高峰
+    OFFPEAK = datetime(2026, 12, 28, 20, 0, tzinfo=pricing.BEIJING)  # 周一 20:00 空闲
+
+    def _rule(self, project=None, every_n=3, *, scope="project", enabled=True, source="manual"):
+        body = {"scope": scope, "every_n": every_n, "enabled": enabled, "source": source}
+        if scope == "project":
+            body["project_id"] = self._project_id(project or self.P_GRID)
+        return auto_review.save_rule(self.conn, body)
+
+    def _rule_of(self, ws, rule_id):
+        return next(r for r in ws["rules"] if r["id"] == rule_id)
+
+    def _period(self, is_peak):
+        return {
+            "is_peak": is_peak,
+            "label": "高峰时段" if is_peak else "空闲时段（半价）",
+            "next_change_text": "12:00" if is_peak else "12月29日 09:00",
+        }
+
+    def test_schema6_database_upgrades_to_7_with_auto_rules_table(self):
+        rid = self.add_round("schema:old", video=False)
+        self.conn.execute("UPDATE settings SET value = 'light' WHERE key = 'theme'")
+        # 模拟 0.6.5 的 schema6 库：没有 auto_review_rules 表与 auto_review_* 设置。
+        self.conn.execute("DROP TABLE auto_review_rules")
+        self.conn.execute("DELETE FROM settings WHERE key LIKE 'auto_review_%'")
+        self.conn.execute("UPDATE meta SET value = '6' WHERE key = 'schema_version'")
+        self.conn.commit()
+        db.init_db()
+        self.assertEqual(self.conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0], str(db.SCHEMA_VERSION))
+        self.assertEqual(str(db.SCHEMA_VERSION), "7")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM rounds WHERE id = ?", (rid,)).fetchone()[0], 1)
+        self.assertEqual(self.conn.execute("SELECT value FROM settings WHERE key = 'theme'").fetchone()[0], "light")
+        for key, value in (("auto_review_enabled", "0"), ("auto_review_mode", "project"), ("auto_review_offpeak_only", "1"),
+                           ("auto_review_use_guide", "1"), ("auto_review_guide_id", "")):
+            self.assertEqual(self.conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()[0], value, key)
+        self.assertIsNotNone(self.conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'auto_review_rules'").fetchone())
+        idx = self.conn.execute("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_auto_review_rules_scope'").fetchone()
+        self.assertIsNotNone(idx)
+        self.assertIn("COALESCE(project_id, 0)", idx["sql"])
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(auto_review_rules)")}
+        self.assertTrue({"id", "scope", "project_id", "every_n", "enabled", "watermark_round_id", "source",
+                         "created_at", "updated_at", "last_triggered_at", "last_review_id"} <= cols)
+        now = timeutil.utc_now_iso()
+        self.conn.execute("INSERT INTO auto_review_rules(scope, project_id, every_n, created_at, updated_at) VALUES('all', NULL, 5, ?, ?)", (now, now))
+        self.conn.commit()
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute("INSERT INTO auto_review_rules(scope, project_id, every_n, created_at, updated_at) VALUES('all', NULL, 6, ?, ?)", (now, now))
+        self.conn.rollback()
+        self.assertEqual(self.conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertEqual(auto_review.get_settings(self.conn), {"enabled": False, "mode": "project", "offpeak_only": True,
+                                                               "use_guide": True, "guide_id": None})
+
+    def test_rule_baseline_progress_modify_disable_and_delete(self):
+        old1 = self._add("rp:old1", score=100, ended="2026-12-28T09:00:00+08:00")
+        old2 = self._add("rp:old2", score=110, ended="2026-12-28T09:03:00+08:00")
+        ws = self._rule(every_n=3)
+        rule = ws["rules"][0]
+        rule_id = rule["id"]
+        # 新规则只看基线之后新完成的对局。
+        self.assertEqual(rule["watermark_round_id"], old2)
+        self.assertEqual((rule["pending"], rule["remaining"]), (0, 3))
+        self.assertTrue(rule["enabled"])
+        self.assertEqual(rule["source"], "manual")
+        self.assertEqual(rule["project_name"], self.P_GRID)
+        self.assertEqual(rule["game"], "kovaaks")
+        c1 = self._add("rp:c1", score=120, ended="2026-12-28T10:00:00+08:00")
+        c2 = self._add("rp:c2", score=130, ended="2026-12-28T10:03:00+08:00")
+        pending = self._add("rp:pending", score=140, ended="2026-12-28T10:06:00+08:00", state="pending")
+        incomplete = self._add("rp:incomplete", score=None, ended="2026-12-28T10:09:00+08:00")
+        self.assertEqual(self.conn.execute("SELECT status FROM rounds WHERE id = ?", (pending,)).fetchone()[0], "pending")
+        self.assertEqual(self.conn.execute("SELECT status FROM rounds WHERE id = ?", (incomplete,)).fetchone()[0], "incomplete")
+        rule = auto_review.rules_with_progress(self.conn)[0]
+        self.assertEqual((rule["pending"], rule["remaining"]), (2, 1))  # pending/incomplete 不计
+        # 修改 N 保留 watermark 与进度。
+        ws = self._rule(every_n=2)
+        rule = self._rule_of(ws, rule_id)
+        self.assertEqual(rule["watermark_round_id"], old2)
+        self.assertEqual((rule["pending"], rule["remaining"]), (2, 0))
+        # 停用后仍照常计数；停用再启用则从当前最大 round id 重新计。
+        ws = self._rule(every_n=2, enabled=False)
+        rule = self._rule_of(ws, rule_id)
+        self.assertFalse(rule["enabled"])
+        self.assertEqual(rule["watermark_round_id"], old2)
+        c3 = self._add("rp:c3", score=150, ended="2026-12-28T10:12:00+08:00")
+        self.assertEqual(self._rule_of(auto_review.workspace(self.conn), rule_id)["pending"], 3)
+        ws = self._rule(every_n=2, enabled=True)
+        rule = self._rule_of(ws, rule_id)
+        self.assertEqual(rule["watermark_round_id"], c3)  # 当前最大 round id（含 pending/incomplete）
+        self.assertEqual((rule["pending"], rule["remaining"]), (0, 2))
+        c4 = self._add("rp:c4", score=160, ended="2026-12-28T11:00:00+08:00")
+        c5 = self._add("rp:c5", score=170, ended="2026-12-28T11:03:00+08:00")
+        self.assertEqual(self._rule_of(auto_review.workspace(self.conn), rule_id)["pending"], 2)
+        self.assertEqual(len({old1, old2, c1, c2, c3, c4, c5}), 7)
+
+    def test_rules_candidates_validation_and_delete(self):
+        self._add_series("rc:grid", 3, self.P_GRID, base="2026-12-28T09:00:00+08:00")
+        self._add("rc:smooth", self.P_SMOOTH, ended="2026-12-28T09:10:00+08:00")
+        self.add_round("rc:extra", game="kovaaks", project="Extra Project", score=None, ended="2026-12-28T09:12:00+08:00", video=False)
+        grid_pid = self._project_id(self.P_GRID)
+        smooth_pid = self._project_id(self.P_SMOOTH)
+        ws = self._rule(every_n=20)
+        grid_rule = ws["rules"][0]
+        ws = self._rule(self.P_SMOOTH, every_n=5)
+        smooth_rule = next(r for r in ws["rules"] if r["project_id"] == smooth_pid)
+        ws = auto_review.save_rule(self.conn, {"scope": "all", "every_n": 10, "project_id": 12345})
+        self.assertEqual([r["scope"] for r in ws["rules"]], ["project", "project", "all"])
+        self.assertEqual([r["project_name"] for r in ws["rules"]], [self.P_GRID, self.P_SMOOTH, "全部项目"])
+        all_rule = ws["rules"][2]
+        max_round_id = self.conn.execute("SELECT MAX(id) FROM rounds").fetchone()[0]
+        self.assertIsNone(all_rule["project_id"])
+        self.assertIsNone(all_rule["game"])
+        self.assertEqual(all_rule["watermark_round_id"], max_round_id)
+        self.assertEqual((all_rule["pending"], all_rule["remaining"]), (0, 10))
+        # 候选项目：所有本地项目，按总对局数降序、名称排序；带已有规则 id。
+        cands = ws["candidates"]
+        self.assertEqual([c["project_name"] for c in cands], [self.P_GRID, "Extra Project", self.P_SMOOTH])
+        self.assertEqual([c["total_rounds"] for c in cands], [3, 1, 1])
+        self.assertEqual(cands[0]["rule_id"], grid_rule["id"])
+        self.assertEqual(cands[2]["rule_id"], smooth_rule["id"])
+        self.assertIsNone(cands[1]["rule_id"])
+        self.assertTrue(all(c["suggested_every_n"] is None and c["task_label"] is None for c in cands))
+        # 修改 N 保留 watermark；source 默认 manual。
+        ws = self._rule(every_n=25)
+        self.assertEqual(self._rule_of(ws, grid_rule["id"])["watermark_round_id"], grid_rule["watermark_round_id"])
+        self.assertEqual(self._rule_of(ws, grid_rule["id"])["source"], "manual")
+        # all 规则忽略传入的 project_id；修改 N 保留进度。
+        ws = auto_review.save_rule(self.conn, {"scope": "all", "every_n": 8, "project_id": 12345})
+        all_rule2 = next(r for r in ws["rules"] if r["scope"] == "all")
+        self.assertEqual(all_rule2["id"], all_rule["id"])
+        self.assertEqual(all_rule2["watermark_round_id"], all_rule["watermark_round_id"])
+        self.assertIsNone(all_rule2["project_id"])
+        # 校验错误。
+        for bad in (1, 51, 0, 2.5, True, "abc", None):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                auto_review.save_rule(self.conn, {"scope": "project", "project_id": grid_pid, "every_n": bad})
+        with self.assertRaises(ValueError):
+            auto_review.save_rule(self.conn, {"scope": "weird", "every_n": 5})
+        with self.assertRaises(ValueError):
+            auto_review.save_rule(self.conn, {"scope": "project", "every_n": 5})
+        with self.assertRaises(ValueError):
+            auto_review.save_rule(self.conn, {"scope": "project", "project_id": 99999, "every_n": 5})
+        with self.assertRaises(ValueError):
+            auto_review.save_rule(self.conn, {"scope": "project", "project_id": grid_pid, "every_n": 5, "source": "weird"})
+        with self.assertRaises(ValueError):
+            auto_review.save_settings(self.conn, "bad")
+        # 删除：不存在 404、非法 id 400；删除后候选不再带 rule_id。
+        with self.assertRaises(ai.AIError) as cm:
+            auto_review.delete_rule(self.conn, 99999)
+        self.assertEqual((cm.exception.status, cm.exception.code), (404, "not_found"))
+        with self.assertRaises(ai.AIError) as cm:
+            auto_review.delete_rule(self.conn, "not-an-id")
+        self.assertEqual(cm.exception.status, 400)
+        ws = auto_review.delete_rule(self.conn, grid_rule["id"])
+        self.assertNotIn(grid_rule["id"], [r["id"] for r in ws["rules"]])
+        self.assertIsNone(next(c for c in ws["candidates"] if c["project_id"] == grid_pid)["rule_id"])
+        self.assertEqual(len(ws["rules"]), 2)
+
+    def test_check_and_queue_takes_latest_n_skips_backlog_and_runs_once(self):
+        self._configured()
+        old = self._add("q:old", score=80, ended="2026-12-28T09:00:00+08:00")
+        grid_pid = self._project_id(self.P_GRID)
+        auto_review.save_settings(self.conn, {"enabled": True})
+        ws = self._rule(every_n=3)
+        rule_id = ws["rules"][0]["id"]
+        self.assertEqual(ws["rules"][0]["watermark_round_id"], old)
+        c1 = self._add("q:c1", score=81, ended="2026-12-28T10:00:00+08:00")
+        c2 = self._add("q:c2", score=82, ended="2026-12-28T10:03:00+08:00")
+        c3 = self._add("q:c3", score=83, ended="2026-12-28T10:06:00+08:00")
+        c4 = self._add("q:c4", score=84, ended="2026-12-28T10:09:00+08:00")
+        c5 = self._add("q:c5", score=85, ended="2026-12-28T10:12:00+08:00")
+        pending = self._add("q:pending", score=86, ended="2026-12-28T10:15:00+08:00", state="pending")
+        incomplete = self._add("q:incomplete", score=None, ended="2026-12-28T10:18:00+08:00")
+        c6 = self._add("q:c6", score=87, ended="2026-12-28T10:21:00+08:00")
+        self.assertEqual(self._rule_of(auto_review.workspace(self.conn), rule_id)["pending"], 6)
+        self.assertEqual(len({pending, incomplete}), 2)
+        res = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual(res["reason"], "ok")
+        self.assertEqual(res["waiting"], [])
+        self.assertEqual(res["errors"], [])
+        self.assertEqual(len(res["triggered"]), 1)
+        trig = res["triggered"][0]
+        self.assertEqual(trig["rule_id"], rule_id)
+        self.assertEqual(trig["round_ids"], [c4, c5, c6])  # 最近 3 局；c1–c3 积压被跳过
+        self.assertEqual(trig["skipped_before"], 3)
+        self.assertFalse(trig["deduplicated"])
+        review_id = trig["review_id"]
+        row = self.conn.execute("SELECT * FROM ai_group_reviews WHERE id = ?", (review_id,)).fetchone()
+        self.assertEqual(row["kind"], "auto")
+        self.assertEqual(row["status"], "queued")
+        self.assertEqual(row["prompt_version"], group_ai.GROUP_PROMPT_VERSION)
+        scope = json.loads(row["scope_json"])
+        self.assertEqual(scope["auto"], {"mode": "project", "every_n": 3, "project_id": grid_pid,
+                                         "project_name": self.P_GRID, "skipped_before": 3, "rule_id": rule_id})
+        self.assertEqual([x["round_id"] for x in scope["rounds"]], [c4, c5, c6])
+        self.assertNotIn("guide", scope)
+        rule = self._rule_of(auto_review.workspace(self.conn), rule_id)
+        self.assertEqual(rule["watermark_round_id"], c6)
+        self.assertEqual(rule["pending"], 0)
+        self.assertEqual(rule["last_review_id"], review_id)
+        self.assertTrue(rule["last_triggered_at"])
+        # 同一批不会因再次检查而重复创建。
+        res2 = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual(res2["triggered"], [])
+        self.assertEqual(res2["errors"], [])
+        self.assertEqual([(w["rule_id"], w["pending"], w["remaining"]) for w in res2["waiting"]], [(rule_id, 0, 3)])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM ai_group_reviews").fetchone()[0], 1)
+        # mock 模型跑完：auto 报告 done，结果与证据正确。
+        payload = {
+            "summary": "这一批整体稳定，分数在波动中略升。",
+            "findings": [{"kind": "progress", "title": "后段更稳", "interpretation": "最近几局命中质量更好。",
+                          "evidence": "最后两局分数更高", "confidence": "medium"}],
+            "actions": [{"name": "保持节奏", "how": "继续按训练法练。", "metric": "命中率"}],
+            "data_limits": ["样本少。"],
+        }
+        fake = {"content": json.dumps(payload, ensure_ascii=False), "finish_reason": "stop",
+                "model": "deepseek-flash", "usage": {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150}}
+        with mock.patch.object(ai, "_chat_completion", return_value=fake) as call:
+            group_ai.run_group_review(review_id)
+        self.assertEqual(call.call_count, 1)
+        messages = call.call_args.args[1]
+        system, user = messages[0]["content"], messages[1]["content"]
+        self.assertIn("结论先行", system)
+        self.assertIn("必须遵守的事实边界", system)
+        self.assertNotIn("结合教练训练法", system)
+        self.assertIn("自动截取", user)
+        self.assertIn("不是用户主动多选，也不是随机样本", user)
+        self.assertIn("绝不比较不同项目的分数", user)
+        self.assertIn("只输出 system 约定的 JSON", user)
+        self.assertNotIn(self.KEY, user)
+        self.assertNotIn("video_path", user)
+        self.assertNotIn("source_ref", user)
+        self.assertNotIn(str(paths.get_data_dir()), user)
+        for rid in (c4, c5, c6):
+            self.assertIn(f'"round_id":{rid}', user)
+        for rid in (old, c1, c2, c3):
+            self.assertNotIn(f'"round_id":{rid}', user)
+        got = group_ai.get_group_review(self.conn, review_id)
+        self.assertEqual(got["status"], "done")
+        self.assertEqual(got["result"]["summary"], payload["summary"])
+        self.assertEqual(got["result"]["findings"][0]["kind"], "progress")
+        self.assertFalse(got["stale"])
+        self.assertIsNone(got["used_guide"])
+        self.assertEqual(self.conn.execute("SELECT prompt_version FROM ai_group_reviews WHERE id = ?", (review_id,)).fetchone()[0],
+                         group_ai.GROUP_PROMPT_VERSION)
+        ev = json.loads(self.conn.execute("SELECT evidence_json FROM ai_group_reviews WHERE id = ?", (review_id,)).fetchone()[0])
+        self.assertEqual(ev["kind"], "auto")
+        self.assertEqual(ev["schema"], group_ai.GROUP_EVIDENCE_VERSION)
+        self.assertEqual(ev["batch"], {"n": 3, "active_days": 1, "project_count": 1, "start": "2026-12-28", "end": "2026-12-28"})
+        self.assertEqual([x["round_id"] for x in ev["rounds"]], [c4, c5, c6])
+        self.assertIn("较早的 3 局未纳入本次复盘", "；".join(ev["limitations"]))
+        self.assertNotIn("video_path", json.dumps(ev, ensure_ascii=False))
+        self.assertNotIn(self.KEY, json.dumps(ev, ensure_ascii=False))
+        # 生成完成后再检查也不会重试/重复。
+        self.assertEqual(auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)["triggered"], [])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM ai_group_reviews").fetchone()[0], 1)
+        # 再完成 3 局 → 只打包这 3 局，skipped_before=0。
+        c7 = self._add("q:c7", score=90, ended="2026-12-28T11:00:00+08:00")
+        c8 = self._add("q:c8", score=91, ended="2026-12-28T11:03:00+08:00")
+        c9 = self._add("q:c9", score=92, ended="2026-12-28T11:06:00+08:00")
+        res3 = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual(len(res3["triggered"]), 1)
+        self.assertEqual(res3["triggered"][0]["round_ids"], [c7, c8, c9])
+        self.assertEqual(res3["triggered"][0]["skipped_before"], 0)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM ai_group_reviews").fetchone()[0], 2)
+
+    def test_failed_generation_is_consumed_and_create_error_keeps_watermark(self):
+        self._configured()
+        old = self._add("fail:old", score=80, ended="2026-12-28T09:00:00+08:00")
+        grid_pid = self._project_id(self.P_GRID)
+        auto_review.save_settings(self.conn, {"enabled": True})
+        ws = self._rule(every_n=2)
+        rule_id = ws["rules"][0]["id"]
+        a = self._add("fail:a", score=90, ended="2026-12-28T10:00:00+08:00")
+        b = self._add("fail:b", score=95, ended="2026-12-28T10:03:00+08:00")
+        # 创建阶段失败（未产生任务/费用）：不推进 watermark，记入 errors，下轮可再试。
+        with mock.patch.object(group_ai, "create_group_review", side_effect=ai.AIError("no_key", "模拟创建失败", 409)):
+            res = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual(res["reason"], "ok")
+        self.assertEqual(res["triggered"], [])
+        self.assertEqual(len(res["errors"]), 1)
+        self.assertEqual(res["errors"][0]["rule_id"], rule_id)
+        self.assertEqual(res["errors"][0]["code"], "no_key")
+        self.assertIn("模拟创建失败", res["errors"][0]["error"])
+        rule = self._rule_of(auto_review.workspace(self.conn), rule_id)
+        self.assertEqual(rule["watermark_round_id"], old)
+        self.assertIsNone(rule["last_review_id"])
+        self.assertEqual(rule["pending"], 2)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM ai_group_reviews").fetchone()[0], 0)
+        # 真正入队后 watermark 立即消费；模型生成失败不自动重试。
+        res = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual(len(res["triggered"]), 1)
+        review_id = res["triggered"][0]["review_id"]
+        rule = self._rule_of(auto_review.workspace(self.conn), rule_id)
+        self.assertEqual(rule["watermark_round_id"], b)
+        self.assertEqual(rule["last_review_id"], review_id)
+        with mock.patch.object(ai, "_chat_completion", side_effect=ai.AIError("upstream", "DeepSeek 服务暂时不可用", 502)):
+            group_ai.run_group_review(review_id)
+        got = group_ai.get_group_review(self.conn, review_id)
+        self.assertEqual(got["status"], "failed")
+        self.assertEqual(got["error_code"], "upstream")
+        self.assertEqual(auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)["triggered"], [])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM ai_group_reviews").fetchone()[0], 1)
+        rule = self._rule_of(auto_review.workspace(self.conn), rule_id)
+        self.assertEqual(rule["watermark_round_id"], b)
+        self.assertEqual(rule["pending"], 0)
+        # 新完成的局照常触发下一批；旧失败批次不会被自动重试。
+        c = self._add("fail:c", score=100, ended="2026-12-28T11:00:00+08:00")
+        d = self._add("fail:d", score=102, ended="2026-12-28T11:03:00+08:00")
+        res2 = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual([t["round_ids"] for t in res2["triggered"]], [[c, d]])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM ai_group_reviews").fetchone()[0], 2)
+        # 用户可在报告里手动重新生成同一批（失败任务不占 scope_key 去重）。
+        status, again = group_ai.create_group_review(self.conn, {
+            "kind": "auto", "round_ids": [a, b],
+            "auto": {"mode": "project", "every_n": 2, "project_id": grid_pid, "project_name": self.P_GRID},
+            "model": "deepseek-flash", "effort": "high",
+        }, start_thread=False)
+        self.assertEqual(status, 202)
+        self.assertNotEqual(again["review"]["id"], review_id)
+
+    def test_multiple_project_rules_and_mode_exclusivity(self):
+        self._configured()
+        g_old = self._add("mx:g0", self.P_GRID, ended="2026-12-28T09:00:00+08:00")
+        s_old = self._add("mx:s0", self.P_SMOOTH, ended="2026-12-28T09:01:00+08:00")
+        w_old = self._add("mx:w0", self.P_WIDE, ended="2026-12-28T09:02:00+08:00")
+        grid_pid = self._project_id(self.P_GRID)
+        smooth_pid = self._project_id(self.P_SMOOTH)
+        wide_pid = self._project_id(self.P_WIDE)
+        auto_review.save_settings(self.conn, {"enabled": True})
+        ws = self._rule(self.P_GRID, every_n=2)
+        grid_rule_id = ws["rules"][0]["id"]
+        ws = self._rule(self.P_SMOOTH, every_n=2)
+        smooth_rule_id = next(r["id"] for r in ws["rules"] if r["project_id"] == smooth_pid)
+        ws = auto_review.save_rule(self.conn, {"scope": "all", "every_n": 2})
+        all_rule = next(r for r in ws["rules"] if r["scope"] == "all")
+        self.assertEqual(all_rule["watermark_round_id"], w_old)
+        g1 = self._add("mx:g1", self.P_GRID, ended="2026-12-28T10:00:00+08:00")
+        g2 = self._add("mx:g2", self.P_GRID, ended="2026-12-28T10:03:00+08:00")
+        s1 = self._add("mx:s1", self.P_SMOOTH, ended="2026-12-28T10:06:00+08:00")
+        s2 = self._add("mx:s2", self.P_SMOOTH, ended="2026-12-28T10:09:00+08:00")
+        w1 = self._add("mx:w1", self.P_WIDE, ended="2026-12-28T10:12:00+08:00")
+        w2 = self._add("mx:w2", self.P_WIDE, ended="2026-12-28T10:15:00+08:00")
+        res = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual(res["reason"], "ok")
+        self.assertEqual(len(res["triggered"]), 2)
+        self.assertEqual({t["rule_id"] for t in res["triggered"]}, {grid_rule_id, smooth_rule_id})
+        rows = self.conn.execute("SELECT id, kind, scope_json FROM ai_group_reviews ORDER BY id").fetchall()
+        self.assertEqual(len(rows), 2)
+        triggered_projects = set()
+        for row in rows:
+            self.assertEqual(row["kind"], "auto")
+            sc = json.loads(row["scope_json"])
+            self.assertEqual(sc["auto"]["mode"], "project")
+            triggered_projects.add(sc["auto"]["project_id"])
+            self.assertTrue(all(x["round_id"] in ([g1, g2] if sc["auto"]["project_id"] == grid_pid else [s1, s2]) for x in sc["rounds"]))
+        self.assertEqual(triggered_projects, {grid_pid, smooth_pid})
+        # project 模式下 all 规则不触发、watermark 不变；无规则项目不打包。
+        all_rule = next(r for r in auto_review.rules_with_progress(self.conn) if r["scope"] == "all")
+        self.assertEqual(all_rule["watermark_round_id"], w_old)
+        self.assertIsNone(all_rule["last_review_id"])
+        self.assertEqual(all_rule["pending"], 6)  # 仍照常计数，只是暂停
+        self.assertNotIn(wide_pid, triggered_projects)
+        # 切到 all：重置 all 规则基线到全局最大 id；project 规则 watermark 不动。
+        ws = auto_review.save_settings(self.conn, {"mode": "all"})
+        all_rule = next(r for r in ws["rules"] if r["scope"] == "all")
+        self.assertEqual(all_rule["watermark_round_id"], w2)
+        grid_rule = next(r for r in ws["rules"] if r["id"] == grid_rule_id)
+        smooth_rule = next(r for r in ws["rules"] if r["scope"] == "project" and r["project_id"] == smooth_pid)
+        self.assertEqual(grid_rule["watermark_round_id"], g2)
+        self.assertEqual(smooth_rule["watermark_round_id"], s2)
+        # 新增 3 局跨项目：all 规则取最近 2 局，project 规则均未达 N。
+        g3 = self._add("mx:g3", self.P_GRID, ended="2026-12-28T11:00:00+08:00")
+        s3 = self._add("mx:s3", self.P_SMOOTH, ended="2026-12-28T11:03:00+08:00")
+        w3 = self._add("mx:w3", self.P_WIDE, ended="2026-12-28T11:06:00+08:00")
+        res2 = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual(len(res2["triggered"]), 1)
+        trig = res2["triggered"][0]
+        self.assertEqual(trig["rule_id"], all_rule["id"])
+        self.assertEqual(trig["round_ids"], [s3, w3])
+        self.assertEqual(trig["skipped_before"], 1)
+        self.assertEqual(res2["waiting"], [])  # project 规则暂停中，不算当前模式的 waiting
+        all_row = self.conn.execute("SELECT scope_json FROM ai_group_reviews WHERE id = ?", (trig["review_id"],)).fetchone()
+        sc = json.loads(all_row["scope_json"])
+        self.assertEqual(sc["auto"]["mode"], "all")
+        self.assertIsNone(sc["auto"]["project_id"])
+        self.assertEqual(sc["auto"]["project_name"], "全部项目")
+        self.assertEqual({x["project_id"] for x in sc["rounds"]}, {smooth_pid, wide_pid})
+        self.assertEqual(len(sc["rounds"]), 2)
+        # 切回 project：project 规则重置到各自项目最大 id，不立即补触发；all 保持暂停。
+        ws = auto_review.save_settings(self.conn, {"mode": "project"})
+        grid_rule = next(r for r in ws["rules"] if r["id"] == grid_rule_id)
+        smooth_rule = next(r for r in ws["rules"] if r["scope"] == "project" and r["project_id"] == smooth_pid)
+        all_rule = next(r for r in ws["rules"] if r["scope"] == "all")
+        self.assertEqual(grid_rule["watermark_round_id"], g3)
+        self.assertEqual(smooth_rule["watermark_round_id"], s3)
+        self.assertEqual(all_rule["watermark_round_id"], w3)
+        res3 = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual(res3["triggered"], [])
+        self.assertEqual({w["rule_id"] for w in res3["waiting"]}, {grid_rule_id, smooth_rule["id"]})
+        # 再打 2 局 grid → 只触发 grid 规则。
+        g4 = self._add("mx:g4", self.P_GRID, ended="2026-12-28T12:00:00+08:00")
+        g5 = self._add("mx:g5", self.P_GRID, ended="2026-12-28T12:03:00+08:00")
+        res4 = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual([(t["rule_id"], t["round_ids"]) for t in res4["triggered"]], [(grid_rule_id, [g4, g5])])
+
+    def test_mode_switch_and_master_reenable_rebase_without_triggering_history(self):
+        self._configured()
+        old = self._add("base:old", score=80, ended="2026-12-28T09:00:00+08:00")
+        grid_pid = self._project_id(self.P_GRID)
+        auto_review.save_settings(self.conn, {"enabled": True})
+        ws = self._rule(self.P_GRID, every_n=2)
+        project_rule_id = ws["rules"][0]["id"]
+        ws = auto_review.save_rule(self.conn, {"scope": "all", "every_n": 2})
+        all_rule_id = next(r["id"] for r in ws["rules"] if r["scope"] == "all")
+        c1 = self._add("base:c1", score=90, ended="2026-12-28T10:00:00+08:00")
+        c2 = self._add("base:c2", score=95, ended="2026-12-28T10:03:00+08:00")
+        # 主开关关→开：只重置当前模式（project）规则，all 规则保持原 watermark。
+        auto_review.save_settings(self.conn, {"enabled": False})
+        ws = auto_review.save_settings(self.conn, {"enabled": True})
+        project_rule = self._rule_of(ws, project_rule_id)
+        all_rule = self._rule_of(ws, all_rule_id)
+        self.assertEqual(project_rule["watermark_round_id"], c2)
+        self.assertEqual((project_rule["pending"], project_rule["remaining"]), (0, 2))
+        self.assertEqual(all_rule["watermark_round_id"], old)  # 非当前模式，未重置
+        self.assertEqual(all_rule["pending"], 2)
+        res = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual(res["triggered"], [])
+        self.assertEqual([(w["rule_id"], w["pending"]) for w in res["waiting"]], [(project_rule_id, 0)])
+        # 切到 all：all 规则基线重置到全局最大 id，历史积压不触发。
+        ws = auto_review.save_settings(self.conn, {"mode": "all"})
+        all_rule = self._rule_of(ws, all_rule_id)
+        self.assertEqual(all_rule["watermark_round_id"], c2)
+        self.assertEqual(all_rule["pending"], 0)
+        self.assertEqual(self._rule_of(ws, project_rule_id)["watermark_round_id"], c2)
+        res = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual(res["triggered"], [])
+        self.assertEqual([(w["rule_id"], w["pending"]) for w in res["waiting"]], [(all_rule_id, 0)])
+        # 新完成 2 局（跨项目）→ all 规则触发且只含新局。
+        d1 = self._add("base:d1", score=100, ended="2026-12-28T11:00:00+08:00")
+        d2 = self._add("base:d2", self.P_SMOOTH, score=105, ended="2026-12-28T11:03:00+08:00")
+        res = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual([(t["rule_id"], t["round_ids"], t["skipped_before"]) for t in res["triggered"]], [(all_rule_id, [d1, d2], 0)])
+        # 切回 project：project 规则按各自项目最大 id 重置（grid=d1），仍不补触发历史。
+        ws = auto_review.save_settings(self.conn, {"mode": "project"})
+        project_rule = self._rule_of(ws, project_rule_id)
+        self.assertEqual(project_rule["watermark_round_id"], d1)  # 不是全局最大 d2
+        self.assertEqual(project_rule["pending"], 0)
+        self.assertEqual(self._rule_of(ws, all_rule_id)["watermark_round_id"], d2)
+        res = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual(res["triggered"], [])
+        self.assertEqual([(w["rule_id"], w["pending"]) for w in res["waiting"]], [(project_rule_id, 0)])
+        # 新完成 2 局 grid → 正常触发。
+        e1 = self._add("base:e1", score=110, ended="2026-12-28T12:00:00+08:00")
+        e2 = self._add("base:e2", score=111, ended="2026-12-28T12:03:00+08:00")
+        res = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual([(t["rule_id"], t["round_ids"]) for t in res["triggered"]], [(project_rule_id, [e1, e2])])
+
+    def test_gates_reasons_offpeak_busy_and_selected_model(self):
+        old = self._add("gate:old", score=80, ended="2026-12-28T09:00:00+08:00")
+        self._rule(every_n=2)
+        # 主开关关闭：立即返回 disabled，不读取 AI 配置、不创建任务。
+        with mock.patch.object(ai, "get_config", side_effect=AssertionError("master off must not touch AI")):
+            res = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, start_thread=False)
+        self.assertEqual(res, {"reason": "disabled", "triggered": [], "waiting": [], "errors": []})
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM ai_group_reviews").fetchone()[0], 0)
+        # 主开关开但无 Key → no_key。
+        auto_review.save_settings(self.conn, {"enabled": True})
+        with mock.patch.object(pricing, "period_at", return_value=self._period(False)):
+            ws = auto_review.workspace(self.conn, busy=False)
+        self.assertEqual(ws["status"]["state"], "blocked")
+        self.assertEqual([b["code"] for b in ws["status"]["blockers"]], ["no_key"])
+        self.assertEqual(ws["status"]["blockers"][0]["message"], "还没有配置 DeepSeek API Key，自动复盘不会请求模型。")
+        res = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual(res["reason"], "no_key")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM ai_group_reviews").fetchone()[0], 0)
+        # 有 Key 无模型目录 → no_catalog。
+        with mock.patch.object(ai, "fetch_models", return_value=self.CATALOG):
+            ai.save_key(self.conn, self.KEY)
+        db.set_setting(self.conn, "ai_catalog_v1", "")
+        db.set_setting(self.conn, "ai_catalog_at", "")
+        self.conn.commit()
+        with mock.patch.object(pricing, "period_at", return_value=self._period(False)):
+            ws = auto_review.workspace(self.conn, busy=False)
+        self.assertTrue(ws["status"]["configured"])
+        self.assertEqual(ws["status"]["state"], "blocked")
+        self.assertEqual([b["code"] for b in ws["status"]["blockers"]], ["no_catalog"])
+        self.assertEqual(ws["status"]["blockers"][0]["message"], "模型列表尚未就绪，请到「单局复盘」刷新模型列表。")
+        res = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual(res["reason"], "no_catalog")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM ai_group_reviews").fetchone()[0], 0)
+        # 恢复目录并选非默认模型/强度；后续自动任务应沿用 AI 复盘页当前选择。
+        self._configured(model="deepseek-v4-pro", effort="low")
+        self.assertEqual(ai.get_config(self.conn)["selected"], {"model": "deepseek-v4-pro", "effort": "low"})
+        a = self._add("gate:a", score=85, ended="2026-12-28T10:00:00+08:00")
+        b = self._add("gate:b", score=90, ended="2026-12-28T10:03:00+08:00")
+        # 默认 offpeak_only：高峰不触发，等空闲半价。
+        res = auto_review.check_and_queue(self.conn, now=self.PEAK, busy=False, start_thread=False)
+        self.assertEqual(res["reason"], "peak")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM ai_group_reviews").fetchone()[0], 0)
+        self.assertEqual(auto_review.rules_with_progress(self.conn)[0]["watermark_round_id"], old)
+        # 空闲但 busy（录制中/游戏前台）→ busy。
+        res = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=True, start_thread=False)
+        self.assertEqual(res["reason"], "busy")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM ai_group_reviews").fetchone()[0], 0)
+        # 关闭 offpeak_only 后，高峰也触发，并使用选中的 deepseek-v4-pro / low。
+        auto_review.save_settings(self.conn, {"offpeak_only": False})
+        res = auto_review.check_and_queue(self.conn, now=self.PEAK, busy=False, start_thread=False)
+        self.assertEqual(res["reason"], "ok")
+        self.assertEqual(res["triggered"][0]["round_ids"], [a, b])
+        row = self.conn.execute("SELECT id, model, reasoning_effort, scope_json FROM ai_group_reviews ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertEqual((row["model"], row["reasoning_effort"]), ("deepseek-v4-pro", "low"))
+        scope = json.loads(row["scope_json"])
+        self.assertEqual(scope["auto"]["every_n"], 2)
+        # 重新打开 offpeak_only：高峰仍拦；空闲触发。
+        auto_review.save_settings(self.conn, {"offpeak_only": True})
+        c = self._add("gate:c", score=86, ended="2026-12-28T11:00:00+08:00")
+        d = self._add("gate:d", score=87, ended="2026-12-28T11:03:00+08:00")
+        res = auto_review.check_and_queue(self.conn, now=self.PEAK, busy=False, start_thread=False)
+        self.assertEqual(res["reason"], "peak")
+        res = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=True, start_thread=False)
+        self.assertEqual(res["reason"], "busy")
+        res = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual(res["reason"], "ok")
+        self.assertEqual(res["triggered"][0]["round_ids"], [c, d])
+        row = self.conn.execute("SELECT model, reasoning_effort FROM ai_group_reviews ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertEqual((row["model"], row["reasoning_effort"]), ("deepseek-v4-pro", "low"))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM ai_group_reviews").fetchone()[0], 2)
+        # 当前模式没有启用规则 → no_rules。
+        only_rule_id = auto_review.rules_with_progress(self.conn)[0]["id"]
+        auto_review.delete_rule(self.conn, only_rule_id)
+        res = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual(res["reason"], "no_rules")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM ai_group_reviews").fetchone()[0], 2)
+
+    def test_workspace_shape_and_gating_states(self):
+        offpeak = self._period(False)
+        peak = self._period(True)
+        with mock.patch.object(pricing, "period_at", return_value=offpeak):
+            ws = auto_review.workspace(self.conn, busy=False)
+        self.assertEqual(set(ws), {"settings", "status", "rules", "candidates", "guide", "guide_options", "guide_suggestions", "reports"})
+        self.assertEqual(set(ws["settings"]), {"enabled", "mode", "offpeak_only", "use_guide", "guide_id"})
+        self.assertEqual(set(ws["status"]), {"configured", "model", "effort", "is_peak", "period_label", "next_change_text",
+                                             "busy", "state", "blockers"})
+        self.assertEqual(ws["settings"], {"enabled": False, "mode": "project", "offpeak_only": True, "use_guide": True, "guide_id": None})
+        self.assertEqual(ws["status"]["state"], "disabled")
+        self.assertEqual(ws["status"]["blockers"], [])
+        self.assertFalse(ws["status"]["configured"])
+        self.assertIsNone(ws["status"]["model"])
+        self.assertIsNone(ws["status"]["effort"])
+        self.assertFalse(ws["status"]["is_peak"])
+        self.assertEqual(ws["status"]["period_label"], "空闲时段（半价）")
+        self.assertEqual(ws["status"]["next_change_text"], "12月29日 09:00")
+        self.assertEqual((ws["rules"], ws["candidates"], ws["guide"], ws["guide_options"], ws["guide_suggestions"], ws["reports"]),
+                         ([], [], None, [], [], []))
+        # master 关时不报 blockers（即使高峰且 busy）。
+        with mock.patch.object(pricing, "period_at", return_value=peak):
+            ws = auto_review.workspace(self.conn, busy=True)
+        self.assertEqual(ws["status"]["state"], "disabled")
+        self.assertTrue(ws["status"]["busy"])
+        self.assertTrue(ws["status"]["is_peak"])
+        self.assertEqual(ws["status"]["blockers"], [])
+        # master 开但无 Key、无规则，且 busy。
+        auto_review.save_settings(self.conn, {"enabled": True})
+        with mock.patch.object(pricing, "period_at", return_value=offpeak):
+            ws = auto_review.workspace(self.conn, busy=True)
+        self.assertEqual(ws["status"]["state"], "blocked")
+        self.assertEqual([b["code"] for b in ws["status"]["blockers"]], ["no_key", "no_rules", "busy"])
+        # 配置 Key 与规则后：waiting → peak → busy → ready。
+        self._configured()
+        self._add("ws:old", score=80, ended="2026-12-28T09:00:00+08:00")
+        auto_review.save_settings(self.conn, {"enabled": False})
+        ws = self._rule(every_n=2)
+        rule_id = ws["rules"][0]["id"]
+        auto_review.save_settings(self.conn, {"enabled": True})
+        with mock.patch.object(pricing, "period_at", return_value=offpeak):
+            ws = auto_review.workspace(self.conn, busy=False)
+        self.assertEqual(ws["status"]["state"], "waiting")
+        self.assertEqual(ws["status"]["blockers"], [])
+        self.assertTrue(ws["status"]["configured"])
+        self.assertEqual((ws["status"]["model"], ws["status"]["effort"]), ("deepseek-flash", "high"))
+        self.assertEqual(len(ws["rules"]), 1)
+        self.assertTrue(ws["rules"][0]["enabled"])
+        self.assertEqual((ws["rules"][0]["pending"], ws["rules"][0]["remaining"]), (0, 2))
+        with mock.patch.object(pricing, "period_at", return_value=peak):
+            ws = auto_review.workspace(self.conn, busy=False)
+        self.assertEqual(ws["status"]["state"], "peak")
+        self.assertEqual([b["code"] for b in ws["status"]["blockers"]], ["peak"])
+        self.assertEqual(ws["status"]["blockers"][0]["message"],
+                         "现在是 DeepSeek 高峰时段，已设为只在空闲时段自动运行；下一次切换：12:00。")
+        self.assertEqual(ws["status"]["period_label"], "高峰时段")
+        with mock.patch.object(pricing, "period_at", return_value=offpeak):
+            ws = auto_review.workspace(self.conn, busy=True)
+        self.assertEqual(ws["status"]["state"], "busy")
+        self.assertEqual([b["code"] for b in ws["status"]["blockers"]], ["busy"])
+        self.assertEqual(ws["status"]["blockers"][0]["message"], "检测到正在录制或游戏在前台，会等离开游戏后再自动复盘。")
+        self._add_series("ws:new", 2, base="2026-12-28T11:00:00+08:00")
+        with mock.patch.object(pricing, "period_at", return_value=offpeak):
+            ws = auto_review.workspace(self.conn, busy=False)
+        self.assertEqual(ws["status"]["state"], "ready")
+        self.assertEqual((ws["rules"][0]["pending"], ws["rules"][0]["remaining"]), (2, 0))
+        # ready 但高峰 → peak；关闭 offpeak_only 后高峰也 ready。
+        with mock.patch.object(pricing, "period_at", return_value=peak):
+            ws = auto_review.workspace(self.conn, busy=False)
+        self.assertEqual(ws["status"]["state"], "peak")
+        auto_review.save_settings(self.conn, {"offpeak_only": False})
+        with mock.patch.object(pricing, "period_at", return_value=peak):
+            ws = auto_review.workspace(self.conn, busy=False)
+        self.assertEqual(ws["status"]["state"], "ready")
+        self.assertEqual(ws["status"]["blockers"], [])
+        self.assertFalse(ws["settings"]["offpeak_only"])
+        # 无启用规则 → blocked/no_rules。
+        auto_review.delete_rule(self.conn, rule_id)
+        with mock.patch.object(pricing, "period_at", return_value=offpeak):
+            ws = auto_review.workspace(self.conn, busy=False)
+        self.assertEqual(ws["status"]["state"], "blocked")
+        self.assertEqual([b["code"] for b in ws["status"]["blockers"]], ["no_rules"])
+        self.assertEqual(ws["status"]["blockers"][0]["message"], "当前触发方式还没有启用的规则。")
+        # 有规则但模型目录缺失 → blocked/no_catalog。
+        self._rule(every_n=2)
+        db.set_setting(self.conn, "ai_catalog_v1", "")
+        db.set_setting(self.conn, "ai_catalog_at", "")
+        self.conn.commit()
+        with mock.patch.object(pricing, "period_at", return_value=offpeak):
+            ws = auto_review.workspace(self.conn, busy=False)
+        self.assertEqual(ws["status"]["state"], "blocked")
+        self.assertEqual([b["code"] for b in ws["status"]["blockers"]], ["no_catalog"])
+        # 规则被停用也算 no_rules。
+        self._configured()
+        self._rule(every_n=2, enabled=False)
+        with mock.patch.object(pricing, "period_at", return_value=offpeak):
+            ws = auto_review.workspace(self.conn, busy=False)
+        self.assertEqual(ws["status"]["state"], "blocked")
+        self.assertEqual([b["code"] for b in ws["status"]["blockers"]], ["no_rules"])
+
+    def test_guide_suggestions_max_count_exact_match_and_import(self):
+        g1 = self._add("gi:g1", self.P_GRID, ended="2026-12-28T09:00:00+08:00")
+        self._add("gi:s1", self.P_SMOOTH_LOCAL, ended="2026-12-28T09:01:00+08:00")
+        self._add("gi:a1", self.P_GRID, game="aimlabs", ended="2026-12-28T09:02:00+08:00")
+        self._add("gi:w1", self.P_WIDE, ended="2026-12-28T09:03:00+08:00")
+        self._add("gi:o1", "Other Project", ended="2026-12-28T09:04:00+08:00")
+        self._add("gi:p1", self.P_PRESSURE, ended="2026-12-28T09:05:00+08:00")
+        self._install_guide()
+        grid_pid = self._project_id(self.P_GRID)
+        aim_pid = self._project_id(self.P_GRID, "aimlabs")
+        smooth_pid = self._project_id(self.P_SMOOTH_LOCAL)
+        wide_pid = self._project_id(self.P_WIDE)
+        pressure_pid = self._project_id(self.P_PRESSURE)
+        guide = auto_review.resolve_guide(self.conn)
+        self.assertEqual(guide["id"], self.GUIDE_ID)
+        suggestions = auto_review.guide_suggestions(self.conn, guide)
+        by_pid = {s["project_id"]: s for s in suggestions}
+        self.assertEqual(set(by_pid), {grid_pid, smooth_pid, pressure_pid})
+        self.assertNotIn(aim_pid, by_pid)  # 同游戏才匹配
+        self.assertNotIn(wide_pid, by_pid)  # weekly 清单不导入
+        self.assertEqual(by_pid[grid_pid]["every_n"], 20)  # 20+20 取单步最大，不是 40
+        self.assertEqual(by_pid[smooth_pid]["every_n"], 30)
+        self.assertEqual(by_pid[pressure_pid]["every_n"], 10)
+        self.assertEqual(by_pid[grid_pid]["task_key"], "gridshot")
+        self.assertEqual(by_pid[grid_pid]["task_label"], "gridshot · 60 秒")
+        self.assertEqual(by_pid[smooth_pid]["project_name"], self.P_SMOOTH_LOCAL)  # NFKC+casefold 匹配到全角本地名
+        self.assertEqual(by_pid[smooth_pid]["game"], "kovaaks")
+        # 预置规则：grid（停用，待导入后启用并重置）、pressure（启用，保留 watermark）、wide（不在训练法里，保持原样）。
+        ws = auto_review.save_rule(self.conn, {"scope": "project", "project_id": grid_pid, "every_n": 5, "enabled": False})
+        grid_rule_id = next(r["id"] for r in ws["rules"] if r["project_id"] == grid_pid)
+        self.assertEqual(next(r for r in ws["rules"] if r["project_id"] == grid_pid)["watermark_round_id"], g1)
+        ws = auto_review.save_rule(self.conn, {"scope": "project", "project_id": pressure_pid, "every_n": 4})
+        pressure_rule_id = next(r["id"] for r in ws["rules"] if r["project_id"] == pressure_pid)
+        pressure_before = next(r for r in ws["rules"] if r["id"] == pressure_rule_id)
+        ws = auto_review.save_rule(self.conn, {"scope": "project", "project_id": wide_pid, "every_n": 7})
+        wide_rule_id = next(r["id"] for r in ws["rules"] if r["project_id"] == wide_pid)
+        wide_before = next(r for r in ws["rules"] if r["id"] == wide_rule_id)
+        g2 = self._add("gi:g2", self.P_GRID, ended="2026-12-28T10:00:00+08:00")
+        s2 = self._add("gi:s2", self.P_SMOOTH_LOCAL, ended="2026-12-28T10:03:00+08:00")
+        w2 = self._add("gi:w2", self.P_WIDE, ended="2026-12-28T10:06:00+08:00")
+        p2 = self._add("gi:p2", self.P_PRESSURE, ended="2026-12-28T10:09:00+08:00")
+        self.assertEqual(self.conn.execute("SELECT value FROM settings WHERE key = 'auto_review_enabled'").fetchone()[0], "0")
+        data = auto_review.import_guide(self.conn)
+        self.assertEqual(len(data["imported"]), 3)
+        imported = {x["project_id"]: x for x in data["imported"]}
+        self.assertEqual(set(imported), {grid_pid, smooth_pid, pressure_pid})
+        self.assertEqual(imported[grid_pid]["rule_id"], grid_rule_id)
+        self.assertFalse(imported[grid_pid]["created"])
+        self.assertTrue(imported[smooth_pid]["created"])
+        self.assertFalse(imported[pressure_pid]["created"])
+        self.assertEqual(imported[pressure_pid]["rule_id"], pressure_rule_id)
+        self.assertEqual((imported[grid_pid]["every_n"], imported[smooth_pid]["every_n"], imported[pressure_pid]["every_n"]), (20, 30, 10))
+        self.assertEqual(imported[grid_pid]["project_name"], self.P_GRID)
+        self.assertEqual(imported[smooth_pid]["project_name"], self.P_SMOOTH_LOCAL)
+        self.assertEqual(imported[grid_pid]["task_label"], "gridshot · 60 秒")
+        self.assertEqual(imported[grid_pid]["game"], "kovaaks")
+        # 不自动打开主开关、不改其它设置。
+        self.assertFalse(data["settings"]["enabled"])
+        self.assertEqual(data["settings"]["mode"], "project")
+        self.assertEqual(self.conn.execute("SELECT value FROM settings WHERE key = 'auto_review_enabled'").fetchone()[0], "0")
+        rules = {r["id"]: r for r in data["rules"]}
+        grid_rule = rules[grid_rule_id]
+        self.assertTrue(grid_rule["enabled"])
+        self.assertEqual(grid_rule["source"], "guide")
+        self.assertEqual(grid_rule["every_n"], 20)
+        self.assertEqual(grid_rule["watermark_round_id"], g2)  # 关→开重置到当前项目最大 id
+        self.assertEqual((grid_rule["pending"], grid_rule["remaining"]), (0, 20))
+        smooth_rule = next(r for r in rules.values() if r["project_id"] == smooth_pid)
+        self.assertTrue(smooth_rule["enabled"])
+        self.assertEqual(smooth_rule["source"], "guide")
+        self.assertEqual(smooth_rule["every_n"], 30)
+        self.assertEqual(smooth_rule["watermark_round_id"], s2)  # 新规则基线=当前项目最大 id
+        self.assertEqual(smooth_rule["pending"], 0)
+        pressure_rule = rules[pressure_rule_id]
+        self.assertEqual(pressure_rule["source"], "guide")
+        self.assertEqual(pressure_rule["every_n"], 10)
+        self.assertEqual(pressure_rule["watermark_round_id"], pressure_before["watermark_round_id"])
+        self.assertLess(pressure_rule["watermark_round_id"], p2)  # 启用中的规则保留 watermark
+        self.assertEqual(pressure_rule["pending"], 1)
+        wide_rule = rules[wide_rule_id]
+        self.assertEqual((wide_rule["enabled"], wide_rule["source"], wide_rule["every_n"], wide_rule["watermark_round_id"]),
+                         (True, "manual", 7, wide_before["watermark_round_id"]))  # 训练法之外的规则不删除也不改
+        self.assertEqual(wide_rule["pending"], 1)
+        cands = {c["project_id"]: c for c in data["candidates"]}
+        self.assertEqual(cands[grid_pid]["suggested_every_n"], 20)
+        self.assertEqual(cands[smooth_pid]["suggested_every_n"], 30)
+        self.assertEqual(cands[grid_pid]["task_label"], "gridshot · 60 秒")
+        self.assertEqual(cands[wide_pid]["rule_id"], wide_rule_id)
+        self.assertEqual(len(data["guide_suggestions"]), 3)
+        # 主开关仍关：不触发；开启后重置当前模式规则基线，不补触发导入前/期间的积压。
+        res = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual(res["reason"], "disabled")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM ai_group_reviews").fetchone()[0], 0)
+        self._configured()
+        auto_review.save_settings(self.conn, {"enabled": True})
+        for r in auto_review.rules_with_progress(self.conn):
+            self.assertEqual(r["pending"], 0, r["project_name"])
+        res = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual(res["reason"], "ok")
+        self.assertEqual(res["triggered"], [])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM ai_group_reviews").fetchone()[0], 0)
+
+    def test_import_guide_from_all_resets_project_baselines(self):
+        self._install_guide()
+        g0 = self._add("iga:g0", self.P_GRID, ended="2026-12-28T09:00:00+08:00")
+        s0 = self._add("iga:s0", self.P_SMOOTH_LOCAL, ended="2026-12-28T09:01:00+08:00")
+        p0 = self._add("iga:p0", self.P_PRESSURE, ended="2026-12-28T09:02:00+08:00")
+        w0 = self._add("iga:w0", self.P_WIDE, ended="2026-12-28T09:03:00+08:00")
+        grid_pid = self._project_id(self.P_GRID)
+        smooth_pid = self._project_id(self.P_SMOOTH_LOCAL)
+        pressure_pid = self._project_id(self.P_PRESSURE)
+        wide_pid = self._project_id(self.P_WIDE)
+        ws = self._rule(self.P_GRID, every_n=2)
+        grid_rule_id = ws["rules"][0]["id"]
+        ws = self._rule(self.P_WIDE, every_n=3)
+        wide_rule_id = next(r["id"] for r in ws["rules"] if r["project_id"] == wide_pid)
+        ws = auto_review.save_rule(self.conn, {"scope": "all", "every_n": 5})
+        all_rule_id = next(r["id"] for r in ws["rules"] if r["scope"] == "all")
+        ws = auto_review.save_settings(self.conn, {"mode": "all"})
+        self.assertEqual(self._rule_of(ws, all_rule_id)["watermark_round_id"], w0)
+        g1 = self._add("iga:g1", self.P_GRID, ended="2026-12-28T10:00:00+08:00")
+        g2 = self._add("iga:g2", self.P_GRID, ended="2026-12-28T10:03:00+08:00")
+        s1 = self._add("iga:s1", self.P_SMOOTH_LOCAL, ended="2026-12-28T10:06:00+08:00")
+        w1 = self._add("iga:w1", self.P_WIDE, ended="2026-12-28T10:09:00+08:00")
+        self.assertEqual(len({g0, s0, p0, w0, g1, g2, s1, w1}), 8)
+        data = auto_review.import_guide(self.conn)
+        self.assertEqual(data["settings"]["mode"], "project")
+        self.assertFalse(data["settings"]["enabled"])
+        rules = {r["id"]: r for r in data["rules"]}
+        # 从 all 切回 project：先重置全部 project 规则（包括不在训练法里的 wide）。
+        self.assertEqual(rules[grid_rule_id]["watermark_round_id"], g2)
+        self.assertEqual(rules[grid_rule_id]["pending"], 0)
+        self.assertEqual(rules[wide_rule_id]["watermark_round_id"], w1)
+        self.assertEqual(rules[wide_rule_id]["pending"], 0)
+        self.assertEqual(rules[wide_rule_id]["source"], "manual")
+        # all 规则保留但暂停，watermark 不动。
+        self.assertEqual(rules[all_rule_id]["watermark_round_id"], w0)
+        self.assertEqual(rules[all_rule_id]["pending"], 4)  # g1、g2、s1、w1
+        smooth_rule = next(r for r in rules.values() if r["project_id"] == smooth_pid)
+        pressure_rule = next(r for r in rules.values() if r["project_id"] == pressure_pid)
+        self.assertEqual(smooth_rule["watermark_round_id"], s1)
+        self.assertEqual(pressure_rule["watermark_round_id"], p0)
+        self.assertEqual(len(data["imported"]), 3)
+        # 主开关仍关；开启后也不补触发积压（基线已重置）。
+        auto_review.save_settings(self.conn, {"enabled": True})
+        res = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual(res["triggered"], [])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM ai_group_reviews").fetchone()[0], 0)
+
+    def test_import_guide_and_settings_guide_validation(self):
+        with self.assertRaises(ai.AIError) as cm:
+            auto_review.import_guide(self.conn)
+        self.assertEqual((cm.exception.code, cm.exception.status), ("no_guide", 404))
+        ws = auto_review.workspace(self.conn, busy=False)
+        self.assertIsNone(ws["guide"])
+        self.assertEqual((ws["guide_options"], ws["guide_suggestions"]), ([], []))
+        self._install_guide(
+            id="mismatch-guide",
+            tasks=[{"key": "missing", "label": "Not In Local DB", "game": "kovaaks", "aliases": ["Not In Local DB"]}],
+            routine=[{"title": "每日练习", "steps": [{"kind": "rounds", "task": "missing", "count": 5}]}],
+            weekly=None,
+        )
+        for gid in (None, "mismatch-guide"):
+            with self.assertRaises(ai.AIError) as cm:
+                auto_review.import_guide(self.conn, gid)
+            self.assertEqual((cm.exception.code, cm.exception.status), ("no_match", 400))
+        with self.assertRaises(ai.AIError) as cm:
+            auto_review.import_guide(self.conn, "missing-guide")
+        self.assertEqual((cm.exception.code, cm.exception.status), ("no_guide", 404))
+        self.assertEqual(auto_review.rules_with_progress(self.conn), [])
+        self.assertEqual(auto_review.get_settings(self.conn)["mode"], "project")
+        ws = auto_review.workspace(self.conn, busy=False)
+        self.assertEqual(ws["guide"], {"id": "mismatch-guide", "title": "测试自动复盘训练法", "version": "test-1"})
+        self.assertEqual(ws["guide_options"], [{"id": "mismatch-guide", "title": "测试自动复盘训练法", "version": "test-1"}])
+        self.assertEqual(ws["guide_suggestions"], [])
+        # 指定不存在的训练法 id 会被拒绝；空值=取第一个；resolve_guide 对不存在的 id 回退第一个。
+        with self.assertRaises(ai.AIError) as cm:
+            auto_review.save_settings(self.conn, {"guide_id": "missing-guide"})
+        self.assertEqual((cm.exception.code, cm.exception.status), ("no_guide", 404))
+        self.assertIsNone(auto_review.get_settings(self.conn)["guide_id"])
+        ws = auto_review.save_settings(self.conn, {"guide_id": "mismatch-guide"})
+        self.assertEqual(ws["settings"]["guide_id"], "mismatch-guide")
+        self.assertEqual(ws["guide"]["id"], "mismatch-guide")
+        ws = auto_review.save_settings(self.conn, {"guide_id": ""})
+        self.assertIsNone(ws["settings"]["guide_id"])
+        self.assertEqual(ws["guide"]["id"], "mismatch-guide")
+        self.assertEqual(auto_review.resolve_guide(self.conn, "nope")["id"], "mismatch-guide")
+        self.assertEqual(auto_review.resolve_guide(self.conn, None)["id"], "mismatch-guide")
+
+    def test_check_and_queue_passes_guide_and_respects_use_guide(self):
+        self._configured()
+        self._install_guide()
+        self._add("ag:old", score=80, ended="2026-12-28T09:00:00+08:00")
+        auto_review.save_settings(self.conn, {"enabled": True})
+        ws = self._rule(every_n=2)
+        rule_id = ws["rules"][0]["id"]
+        self.assertEqual(ws["guide"]["id"], self.GUIDE_ID)  # guide_id 为空 → 第一个训练法包
+        self.assertIsNone(ws["settings"]["guide_id"])
+        self.assertNotEqual(ws["guide_options"], [])
+        self.assertEqual(len(ws["guide_suggestions"]), 1)  # 只有本地存在的 grid 项目
+        a = self._add("ag:a", score=85, ended="2026-12-28T10:00:00+08:00")
+        b = self._add("ag:b", score=90, ended="2026-12-28T10:03:00+08:00")
+        payload = {
+            "summary": "这一批结合训练法看，停稳确认在变好。",
+            "findings": [{"kind": "pattern", "title": "确认更稳", "interpretation": "和训练法要求一致。",
+                          "evidence": "后段分数更高", "confidence": "low"}],
+            "actions": [{"name": "按训练法练", "how": "先看清再移动。", "metric": "命中率"}],
+            "data_limits": ["样本少。"],
+        }
+        fake = {"content": json.dumps(payload, ensure_ascii=False), "finish_reason": "stop",
+                "model": "deepseek-flash", "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}
+        res = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual(len(res["triggered"]), 1)
+        review_id = res["triggered"][0]["review_id"]
+        row = self.conn.execute("SELECT * FROM ai_group_reviews WHERE id = ?", (review_id,)).fetchone()
+        scope = json.loads(row["scope_json"])
+        self.assertEqual(scope["guide"], {"id": self.GUIDE_ID, "title": "测试自动复盘训练法", "version": "test-1"})
+        self.assertNotIn("guide_type", scope)
+        self.assertEqual(row["prompt_version"], group_ai.GROUP_GUIDE_PROMPT_VERSION)
+        self.assertEqual(res["triggered"][0]["rule_id"], rule_id)
+        self.assertEqual(auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)["triggered"], [])
+        with mock.patch.object(ai, "_chat_completion", return_value=fake) as call:
+            group_ai.run_group_review(review_id)
+        self.assertEqual(call.call_count, 1)
+        msgs = call.call_args.args[1]
+        system, user = msgs[0]["content"], msgs[1]["content"]
+        self.assertIn("结合教练训练法", system)
+        self.assertIn("结论先行", system)
+        self.assertIn("自动截取", user)
+        self.assertIn("同时结合 evidence.training_guide 复盘", user)
+        self.assertIn("保持原 JSON 字段", user)
+        self.assertIn("测试自动复盘训练法", user)
+        self.assertIn("先看清目标，再移动", user)
+        self.assertIn(self.GUIDE_ID, user)
+        self.assertNotIn(self.KEY, user)
+        self.assertNotIn(str(paths.get_data_dir()), user)
+        got = group_ai.get_group_review(self.conn, review_id)
+        self.assertEqual(got["status"], "done")
+        self.assertEqual(got["result"]["summary"], payload["summary"])
+        self.assertFalse(got["stale"])
+        self.assertEqual(got["used_guide"]["id"], self.GUIDE_ID)
+        self.assertEqual(self.conn.execute("SELECT prompt_version FROM ai_group_reviews WHERE id = ?", (review_id,)).fetchone()[0],
+                         group_ai.GROUP_GUIDE_PROMPT_VERSION)
+        ev = json.loads(self.conn.execute("SELECT evidence_json FROM ai_group_reviews WHERE id = ?", (review_id,)).fetchone()[0])
+        self.assertEqual(ev["kind"], "auto")
+        self.assertEqual(ev["training_guide"]["id"], self.GUIDE_ID)
+        self.assertEqual(ev["auto_rule"]["mode"], "project")
+        self.assertEqual(ev["auto_rule"]["rounds_in_batch"], 2)
+        self.assertEqual(ev["projects"][0]["summary"]["n"], 2)
+        # 关闭“结合训练法”：后续新批次不带 guide、用普通提示词版本。
+        auto_review.save_settings(self.conn, {"use_guide": False})
+        c = self._add("ag:c", score=92, ended="2026-12-28T11:00:00+08:00")
+        d = self._add("ag:d", score=94, ended="2026-12-28T11:03:00+08:00")
+        res2 = auto_review.check_and_queue(self.conn, now=self.OFFPEAK, busy=False, start_thread=False)
+        self.assertEqual(len(res2["triggered"]), 1)
+        review2 = res2["triggered"][0]["review_id"]
+        row2 = self.conn.execute("SELECT * FROM ai_group_reviews WHERE id = ?", (review2,)).fetchone()
+        self.assertNotIn("guide", json.loads(row2["scope_json"]))
+        self.assertEqual(row2["prompt_version"], group_ai.GROUP_PROMPT_VERSION)
+        with mock.patch.object(ai, "_chat_completion", return_value=fake) as call2:
+            group_ai.run_group_review(review2)
+        msgs2 = call2.call_args.args[1]
+        self.assertNotIn("结合教练训练法", msgs2[0]["content"])
+        self.assertIn("自动截取", msgs2[1]["content"])
+        got2 = group_ai.get_group_review(self.conn, review2)
+        self.assertEqual(got2["status"], "done")
+        self.assertIsNone(got2["used_guide"])
+        self.assertFalse(got2["stale"])
+        ev2 = json.loads(self.conn.execute("SELECT evidence_json FROM ai_group_reviews WHERE id = ?", (review2,)).fetchone()[0])
+        self.assertEqual(ev2["kind"], "auto")
+        self.assertNotIn("training_guide", ev2)
+        self.assertEqual(len(group_ai.list_group_reviews(self.conn, kind="auto")), 2)
+        ws2 = auto_review.workspace(self.conn, busy=False)
+        self.assertFalse(ws2["settings"]["use_guide"])
+        self.assertEqual([r["id"] for r in ws2["reports"]], [review2, review_id])
+        self.assertEqual(group_ai.period_workspace(self.conn)["auto_reports"][0]["id"], review2)
+        self.assertEqual(self._rule_of(ws2, rule_id)["watermark_round_id"], d)
+        self.assertEqual(len({a, b, c, d}), 4)
+
+    def test_auto_evidence_shape_order_privacy_and_limitations(self):
+        self._install_guide()
+        a = self._add("ev:a", self.P_GRID, score=100, ended="2026-12-27T12:00:00+08:00", video=True)
+        b = self._add("ev:b", self.P_GRID, score=120, ended="2026-12-27T10:00:00+08:00", video=True)
+        c = self._add("ev:c", self.P_SMOOTH, score=50, ended="2026-12-26T09:00:00+08:00", video=False)
+        grid_pid = self._project_id(self.P_GRID)
+        self.conn.execute("UPDATE rounds SET notes = ?, config = ? WHERE id = ?",
+                          ("注意先停稳；secret-local-note", json.dumps({"dpi": 1600.0, "resolution": "1920x1080", "input_device": "MOUSE"}), a))
+        self.conn.commit()
+        meta = {"mode": "project", "every_n": 2, "project_id": grid_pid, "project_name": self.P_GRID,
+                "skipped_before": 3, "rule_id": 7}
+        ev = group_ai._auto_evidence(self.conn, meta, [a, b], analyze_audio=False)
+        self.assertEqual(ev["schema"], group_ai.GROUP_EVIDENCE_VERSION)
+        self.assertEqual(ev["kind"], "auto")
+        self.assertTrue(ev["generated_at"])
+        self.assertEqual(ev["auto_rule"], {"mode": "project", "every_n": 2, "project_id": grid_pid,
+                                           "project_name": self.P_GRID, "skipped_before": 3, "rule_id": 7, "rounds_in_batch": 2})
+        self.assertIn("自动截取", ev["scope"]["description"])
+        self.assertIn("不是随机样本", ev["scope"]["description"])
+        # 证据按结束时间排序（id 顺序与时间顺序不同）：b(10:00) 在 a(12:00) 前。
+        self.assertEqual([x["round_id"] for x in ev["scope"]["rounds"]], [b, a])
+        self.assertEqual([x["round_id"] for x in ev["rounds"]], [b, a])
+        self.assertEqual([x["local_date"] for x in ev["scope"]["rounds"]], ["2026-12-27", "2026-12-27"])
+        self.assertEqual(ev["batch"], {"n": 2, "active_days": 1, "project_count": 1, "start": "2026-12-27", "end": "2026-12-27"})
+        self.assertEqual(len(ev["projects"]), 1)
+        proj = ev["projects"][0]
+        self.assertEqual((proj["id"], proj["name"], proj["game"], proj["round_ids"]), (grid_pid, self.P_GRID, "kovaaks", [b, a]))
+        self.assertEqual(proj["summary"]["n"], 2)
+        self.assertEqual(proj["summary"]["active_days"], 1)
+        self.assertEqual(proj["summary"]["score"]["median"], 110.0)
+        self.assertEqual(proj["summary"]["score"]["max"], 120.0)
+        self.assertEqual(proj["summary"]["score"]["min"], 100.0)
+        self.assertTrue(proj["summary"]["low_sample"])  # 2 局 < 3
+        self.assertEqual(ev["missing_rounds"], [])
+        limits = "；".join(ev["limitations"])
+        self.assertIn("不是随机样本", limits)
+        self.assertIn("不同项目的分数不可比较", limits)
+        self.assertIn("没有查看录像画面、准星或鼠标轨迹", limits)
+        self.assertIn("逐杀与声音统计仅在有对应 CSV/录像时可用", limits)
+        self.assertIn("较早的 3 局未纳入本次复盘", limits)
+        self.assertIn("这一批只有 2 局，样本很少", limits)
+        self.assertNotIn("这一批跨", limits)
+        self.assertNotIn("这一批包含多个项目", limits)
+        dumped = json.dumps(ev, ensure_ascii=False)
+        self.assertIn("secret-local-note", dumped)  # 用户备注可作背景
+        for forbidden in (self.KEY, "video_path", "source_ref", "media/clips", str(paths.get_data_dir()), "sk-"):
+            self.assertNotIn(forbidden, dumped)
+        # 混有多个项目：projects 按首次出现、batch 含跨天/项目数、限制项提示跨天与多项目、不提示样本少。
+        ev2 = group_ai._auto_evidence(self.conn, {"mode": "all", "every_n": 2, "project_id": None,
+                                                 "project_name": "全部项目", "skipped_before": 0, "rule_id": None},
+                                      [a, b, c], analyze_audio=False)
+        self.assertEqual([x["round_id"] for x in ev2["scope"]["rounds"]], [c, b, a])
+        self.assertEqual([p["id"] for p in ev2["projects"]], [self._project_id(self.P_SMOOTH), grid_pid])
+        self.assertEqual(ev2["batch"], {"n": 3, "active_days": 2, "project_count": 2, "start": "2026-12-26", "end": "2026-12-27"})
+        self.assertEqual(ev2["auto_rule"]["mode"], "all")
+        self.assertEqual(ev2["auto_rule"]["project_name"], "全部项目")
+        self.assertEqual(ev2["auto_rule"]["skipped_before"], 0)
+        self.assertEqual(ev2["auto_rule"]["rounds_in_batch"], 3)
+        limits2 = "；".join(ev2["limitations"])
+        self.assertIn("这一批跨 2 个自然日", limits2)
+        self.assertIn("这一批包含多个项目", limits2)
+        self.assertNotIn("样本很少", limits2)
+        self.assertNotIn("未纳入本次复盘", limits2)
+        # 单局证据失败：写 unavailable，列入 missing_rounds，不影响项目统计。
+        with mock.patch.object(group_ai, "_compact_profile", side_effect=RuntimeError("boom")):
+            ev_fail = group_ai._auto_evidence(self.conn, {"mode": "all", "every_n": 2}, [a, b], analyze_audio=False)
+        self.assertEqual(ev_fail["missing_rounds"], [b, a])
+        self.assertTrue(all(p.get("unavailable") == "这一局无法整理成证据" for p in ev_fail["rounds"]))
+        self.assertEqual(ev_fail["projects"][0]["summary"]["n"], 2)
+        # 提示词：普通 auto 与带训练法 auto 分别使用正确的 user instruction；system 仍是结论先行 + 事实边界。
+        plain = group_ai._messages(ev2)
+        self.assertEqual(len(plain), 2)
+        self.assertIn("结论先行", plain[0]["content"])
+        self.assertIn("必须遵守的事实边界", plain[0]["content"])
+        self.assertNotIn("结合教练训练法", plain[0]["content"])
+        self.assertIn("自动截取", plain[1]["content"])
+        self.assertIn("绝不比较不同项目的分数", plain[1]["content"])
+        self.assertNotIn("training_guide", plain[1]["content"])
+        self.assertTrue(plain[1]["content"].startswith(group_ai.GROUP_USER_INSTRUCTIONS["auto"]))
+        # 已有多选/周期提示词保持不变。
+        self.assertTrue(group_ai.GROUP_USER_INSTRUCTIONS["selected"].startswith("下面是用户在记录列表中主动多选的对局"))
+        self.assertTrue(group_ai.GROUP_USER_INSTRUCTIONS["period"].startswith("下面是某个项目已经结束的一个周期"))
+        ev_guide = group_ai._auto_evidence(self.conn, {"mode": "all", "every_n": 2}, [a, b, c], analyze_audio=False)
+        self.assertNotIn("training_guide", ev_guide)
+        self.assertIsNotNone(ai.attach_guide(ev_guide, self.GUIDE_ID))
+        guide_msgs = group_ai._messages(ev_guide)
+        self.assertIn("结合教练训练法", guide_msgs[0]["content"])
+        self.assertIn("结论先行", guide_msgs[0]["content"])
+        self.assertIn("同时结合 evidence.training_guide 复盘", guide_msgs[1]["content"])
+        self.assertIn("保持原 JSON 字段", guide_msgs[1]["content"])
+        self.assertIn("自动截取", guide_msgs[1]["content"])
+        self.assertIn("测试自动复盘训练法", guide_msgs[1]["content"])
+        self.assertIn("先看清目标，再移动", guide_msgs[1]["content"])
+        self.assertTrue(guide_msgs[1]["content"].startswith(group_ai.GROUP_GUIDE_USER_INSTRUCTIONS["auto"]))
+
+    def test_create_auto_review_limits_metadata_and_dedupe(self):
+        self._configured()
+        ids = self._add_series("ca", 25, self.P_GRID, base="2026-12-28T10:00:00+08:00")
+        grid_pid = self._project_id(self.P_GRID)
+        # _round_ids 参数化：手动仍 20 局，auto 可 50 局。
+        with self.assertRaises(ai.AIError):
+            group_ai._round_ids([])
+        with self.assertRaises(ai.AIError) as cm:
+            group_ai._round_ids(list(range(21)))
+        self.assertIn("一次最多对比 20 局", cm.exception.message)
+        with self.assertRaises(ai.AIError) as cm:
+            group_ai._round_ids(range(21))  # 非列表仍拒绝
+        self.assertEqual(cm.exception.code, "bad_rounds")
+        self.assertEqual(len(group_ai._round_ids(list(range(50)), max_count=50, too_many_message=group_ai.AUTO_TOO_MANY_MESSAGE)), 50)
+        with self.assertRaises(ai.AIError) as cm:
+            group_ai._round_ids(list(range(51)), max_count=50, too_many_message=group_ai.AUTO_TOO_MANY_MESSAGE)
+        self.assertIn("这一批最多自动复盘 50 局", cm.exception.message)
+        self.assertEqual(group_ai.MAX_AUTO_ROUNDS, 50)
+        self.assertEqual(group_ai.GROUP_KINDS, ("selected", "period", "coach", "auto"))
+        body = {"kind": "auto", "round_ids": ids,
+                "auto": {"mode": "project", "every_n": 25, "project_id": grid_pid, "project_name": self.P_GRID,
+                         "rule_id": 9, "skipped_before": 0},
+                "model": "deepseek-flash", "effort": "high"}
+        status, first = group_ai.create_group_review(self.conn, body, start_thread=False)
+        self.assertEqual(status, 202)
+        self.assertFalse(first["deduplicated"])
+        rid = first["review"]["id"]
+        self.assertEqual(first["review"]["kind"], "auto")
+        self.assertIsNone(first["review"]["used_guide"])
+        scope = first["review"]["scope"]
+        self.assertEqual(len(scope["rounds"]), 25)  # 允许 >20
+        self.assertEqual(scope["auto"], {"mode": "project", "every_n": 25, "project_id": grid_pid,
+                                         "project_name": self.P_GRID, "skipped_before": 0, "rule_id": 9})
+        self.assertNotIn("guide", scope)
+        row = self.conn.execute("SELECT prompt_version, evidence_version, project_id, period_type, period_start, period_end FROM ai_group_reviews WHERE id = ?", (rid,)).fetchone()
+        self.assertEqual(row["prompt_version"], group_ai.GROUP_PROMPT_VERSION)
+        self.assertEqual(row["evidence_version"], group_ai.GROUP_EVIDENCE_VERSION)
+        self.assertEqual((row["project_id"], row["period_type"], row["period_start"], row["period_end"]), (None, None, None, None))
+        # 同一批（顺序无关、含重复）在任务进行中去重，不重复创建。
+        status2, second = group_ai.create_group_review(self.conn, {**body, "round_ids": list(reversed(ids)) + [ids[0]]}, start_thread=False)
+        self.assertEqual(status2, 200)
+        self.assertTrue(second["deduplicated"])
+        self.assertEqual(second["review"]["id"], rid)
+        # 超过 50 局拒绝。
+        with self.assertRaises(ai.AIError) as cm:
+            group_ai.create_group_review(self.conn, {"kind": "auto", "round_ids": list(range(1, 52)),
+                                                     "model": "deepseek-flash", "effort": "high"}, start_thread=False)
+        self.assertEqual(cm.exception.code, "too_many_rounds")
+        self.assertIn("这一批最多自动复盘 50 局", cm.exception.message)
+        # auto 元数据清洗：非法 mode/every_n/project_id/project_name/skipped_before/rule_id。
+        status3, third = group_ai.create_group_review(self.conn, {
+            "kind": "auto", "round_ids": ids[:3],
+            "auto": {"mode": "weird", "every_n": 99, "project_id": "bad", "project_name": "x" * 200,
+                     "skipped_before": -5, "rule_id": "nope"},
+            "model": "deepseek-flash", "effort": "high",
+        }, start_thread=False)
+        self.assertEqual(status3, 202)
+        auto_clean = third["review"]["scope"]["auto"]
+        self.assertEqual(auto_clean["mode"], "all")
+        self.assertEqual(auto_clean["every_n"], 0)
+        self.assertIsNone(auto_clean["project_id"])
+        self.assertEqual(len(auto_clean["project_name"]), 120)
+        self.assertEqual(auto_clean["skipped_before"], 0)
+        self.assertIsNone(auto_clean["rule_id"])
+        self.assertEqual(group_ai._clean_auto_meta(None), {"mode": "all", "every_n": 0, "project_id": None,
+                                                           "project_name": "", "skipped_before": 0, "rule_id": None})
+        # 未给 auto 时使用安全默认值；不要求规则表存在对应行。
+        status4, fourth = group_ai.create_group_review(self.conn, {
+            "kind": "auto", "round_ids": ids[3:5], "model": "deepseek-flash", "effort": "high",
+        }, start_thread=False)
+        self.assertEqual(status4, 202)
+        self.assertEqual(fourth["review"]["scope"]["auto"], {"mode": "all", "every_n": 0, "project_id": None,
+                                                             "project_name": "", "skipped_before": 0, "rule_id": None})
+        # 不存在的对局拒绝。
+        with self.assertRaises(ai.AIError) as cm:
+            group_ai.create_group_review(self.conn, {"kind": "auto", "round_ids": [999999], "model": "deepseek-flash", "effort": "high"}, start_thread=False)
+        self.assertEqual(cm.exception.code, "not_found")
+        # 恰好 50 局可创建。
+        more = self._add_series("cb", 25, self.P_GRID, base="2026-12-28T13:00:00+08:00")
+        all_ids = ids + more
+        self.assertEqual(len(all_ids), 50)
+        status5, fifty = group_ai.create_group_review(self.conn, {
+            "kind": "auto", "round_ids": all_ids, "auto": {"mode": "project", "every_n": 50, "project_id": grid_pid,
+                                                           "project_name": self.P_GRID},
+            "model": "deepseek-flash", "effort": "high",
+        }, start_thread=False)
+        self.assertEqual(status5, 202)
+        self.assertEqual(len(fifty["review"]["scope"]["rounds"]), 50)
+
+    def test_auto_review_guide_scope_stale_bad_json_and_recovery(self):
+        self._configured()
+        self._install_guide()
+        ids = self._add_series("cg", 5, self.P_GRID, base="2026-12-28T10:00:00+08:00")
+        grid_pid = self._project_id(self.P_GRID)
+        base = {"kind": "auto", "round_ids": [ids[0], ids[1]],
+                "auto": {"mode": "project", "every_n": 2, "project_id": grid_pid, "project_name": self.P_GRID, "skipped_before": 0},
+                "model": "deepseek-flash", "effort": "high"}
+        st1, plain = group_ai.create_group_review(self.conn, base, start_thread=False)
+        self.assertEqual(st1, 202)
+        plain_id = plain["review"]["id"]
+        self.assertNotIn("guide", plain["review"]["scope"])
+        self.assertEqual(plain["review"]["used_guide"], None)
+        row_plain = self.conn.execute("SELECT prompt_version FROM ai_group_reviews WHERE id = ?", (plain_id,)).fetchone()
+        self.assertEqual(row_plain["prompt_version"], group_ai.GROUP_PROMPT_VERSION)
+        # 同一批带训练法是独立任务，不互相去重；带训练法 prompt_version 用 GUIDE 版本。
+        st2, with_guide = group_ai.create_group_review(self.conn, {**base, "guide_id": self.GUIDE_ID}, start_thread=False)
+        self.assertEqual(st2, 202)
+        guide_id = with_guide["review"]["id"]
+        self.assertNotEqual(guide_id, plain_id)
+        self.assertEqual(with_guide["review"]["used_guide"], {"id": self.GUIDE_ID, "title": "测试自动复盘训练法", "version": "test-1"})
+        self.assertEqual(with_guide["review"]["scope"]["guide"]["version"], "test-1")
+        row_guide = self.conn.execute("SELECT prompt_version, evidence_version FROM ai_group_reviews WHERE id = ?", (guide_id,)).fetchone()
+        self.assertEqual((row_guide["prompt_version"], row_guide["evidence_version"]), (group_ai.GROUP_GUIDE_PROMPT_VERSION, group_ai.GROUP_EVIDENCE_VERSION))
+        st3, dedup = group_ai.create_group_review(self.conn, {**base, "guide_id": self.GUIDE_ID}, start_thread=False)
+        self.assertEqual(st3, 200)
+        self.assertTrue(dedup["deduplicated"])
+        self.assertEqual(dedup["review"]["id"], guide_id)
+        payload = {
+            "summary": "这一批结合训练法看，整体更稳。",
+            "findings": [{"kind": "pattern", "title": "确认更稳", "interpretation": "和训练法一致。",
+                          "evidence": "后段分数更高", "confidence": "low"}],
+            "actions": [{"name": "按训练法练", "how": "先看清再移动。", "metric": "命中率"}],
+            "data_limits": ["样本少。"],
+        }
+        fake = {"content": json.dumps(payload, ensure_ascii=False), "finish_reason": "stop",
+                "model": "deepseek-flash", "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}}
+        with mock.patch.object(ai, "_chat_completion", return_value=fake) as call:
+            group_ai.run_group_review(guide_id)
+        self.assertEqual(call.call_count, 1)
+        msgs = call.call_args.args[1]
+        self.assertIn("结合教练训练法", msgs[0]["content"])
+        self.assertIn("同时结合 evidence.training_guide 复盘", msgs[1]["content"])
+        got = group_ai.get_group_review(self.conn, guide_id)
+        self.assertEqual(got["status"], "done")
+        self.assertEqual(got["result"]["summary"], payload["summary"])
+        self.assertFalse(got["stale"])
+        self.assertEqual(got["used_guide"]["id"], self.GUIDE_ID)
+        ev = json.loads(self.conn.execute("SELECT evidence_json FROM ai_group_reviews WHERE id = ?", (guide_id,)).fetchone()[0])
+        self.assertEqual(ev["kind"], "auto")
+        self.assertEqual(ev["training_guide"]["id"], self.GUIDE_ID)
+        self.assertEqual(ev["auto_rule"]["mode"], "project")
+        self.assertEqual(ev["auto_rule"]["project_name"], self.P_GRID)
+        self.assertEqual(ev["batch"]["n"], 2)
+        self.assertIn("不是随机样本", json.dumps(ev, ensure_ascii=False))
+        # 改分后 stale；改回后恢复。
+        self.conn.execute("UPDATE rounds SET score = score + 1, updated_at = '2026-12-28T01:00:00Z' WHERE id = ?", (ids[0],))
+        self.conn.commit()
+        stale = group_ai.get_group_review(self.conn, guide_id)
+        self.assertTrue(stale["stale"])
+        self.assertIn("训练法包或来源对局数据在报告后发生变化", "；".join(stale["stale_reasons"]))
+        self.conn.execute("UPDATE rounds SET score = 100, updated_at = '2026-12-28T01:01:00Z' WHERE id = ?", (ids[0],))
+        self.conn.commit()
+        self.assertFalse(group_ai.get_group_review(self.conn, guide_id)["stale"])
+        # 训练法包改动后旧报告只标 stale，不自动重调。
+        self._install_guide(version="test-2")
+        stale_guide = group_ai.get_group_review(self.conn, guide_id)
+        self.assertTrue(stale_guide["stale"])
+        self.assertIn("训练法包或来源对局数据在报告后发生变化", "；".join(stale_guide["stale_reasons"]))
+        self._install_guide(version="test-1")
+        self.assertFalse(group_ai.get_group_review(self.conn, guide_id)["stale"])
+        # 提示词版本升级后旧报告只标 stale；恢复后不 stale。
+        self.conn.execute("UPDATE ai_group_reviews SET prompt_version = ? WHERE id = ?", (group_ai.GROUP_GUIDE_PROMPT_VERSION - 1, guide_id))
+        self.conn.commit()
+        old_prompt = group_ai.get_group_review(self.conn, guide_id)
+        self.assertTrue(old_prompt["stale"])
+        self.assertIn("旧版对比提示词", "；".join(old_prompt["stale_reasons"]))
+        self.conn.execute("UPDATE ai_group_reviews SET prompt_version = ? WHERE id = ?", (group_ai.GROUP_GUIDE_PROMPT_VERSION, guide_id))
+        self.conn.commit()
+        self.assertFalse(group_ai.get_group_review(self.conn, guide_id)["stale"])
+        # 非法 JSON：done 但 result=None，保留原文与用量。
+        st4, bad_job = group_ai.create_group_review(self.conn, {**base, "round_ids": [ids[2], ids[3]]}, start_thread=False)
+        self.assertEqual(st4, 202)
+        bad_id = bad_job["review"]["id"]
+        with mock.patch.object(ai, "_chat_completion", return_value={**fake, "content": "not json"}):
+            group_ai.run_group_review(bad_id)
+        bad = group_ai.get_group_review(self.conn, bad_id)
+        self.assertEqual(bad["status"], "done")
+        self.assertIsNone(bad["result"])
+        self.assertEqual(bad["raw_text"], "not json")
+        self.assertEqual(bad["usage"]["total_tokens"], 120)
+        self.assertFalse(bad["stale"])
+        # 列表包含 auto；period_workspace 新增 auto_reports 且保留原字段。
+        auto_rows = group_ai.list_group_reviews(self.conn, kind="auto", limit=10)
+        self.assertEqual({r["id"] for r in auto_rows}, {plain_id, guide_id, bad_id})
+        pw = group_ai.period_workspace(self.conn)
+        self.assertTrue({"subscriptions", "due", "reports", "selected_reports", "auto_reports"} <= set(pw))
+        self.assertEqual({r["id"] for r in pw["auto_reports"]}, {plain_id, guide_id, bad_id})
+        # 重启恢复：queued/running 的 auto 任务标失败，已完成项不动。
+        st5, queued = group_ai.create_group_review(self.conn, {**base, "round_ids": [ids[4]]}, start_thread=False)
+        self.assertEqual(st5, 202)
+        queued_id = queued["review"]["id"]
+        self.assertEqual(group_ai.recover_interrupted_group(), 2)  # plain 仍 queued + 新 queued
+        self.assertEqual(group_ai.get_group_review(self.conn, queued_id)["status"], "failed")
+        self.assertEqual(group_ai.get_group_review(self.conn, queued_id)["error_code"], "interrupted")
+        self.assertEqual(group_ai.get_group_review(self.conn, plain_id)["status"], "failed")
+        self.assertEqual(group_ai.get_group_review(self.conn, guide_id)["status"], "done")
+        self.assertEqual(group_ai.get_group_review(self.conn, bad_id)["status"], "done")
+
+
+class LatestReportTests(AutoReviewFixtureMixin, TempDataCase):
+    """GET /api/ai/latest-report 的跨表汇总：最近已完成有摘要报告 + 最近进行中任务。"""
+
+    ITEM_KEYS = {"kind", "id", "round_id", "status", "summary", "created_at", "finished_at", "model",
+                 "reasoning_effort", "stale", "stale_reasons", "project_name", "round_count", "mode", "used_guide"}
+
+    def _round(self, uid, project="Gridshot", ended="2026-12-23T10:00:00+08:00", score=100.0, **kw):
+        return self.add_round(uid, project=project, score=score, ended=ended, video=False, **kw)
+
+    def _seed_week(self):
+        r1 = self._round("lr:r1", ended="2026-12-23T10:00:00+08:00", score=100)
+        r2 = self._round("lr:r2", ended="2026-12-23T11:00:00+08:00", score=120)
+        r3 = self._round("lr:r3", project="Other Project", ended="2026-12-24T10:00:00+08:00", score=200)
+        r4 = self._round("lr:r4", ended="2026-12-22T10:00:00+08:00", score=90)
+        r5 = self._round("lr:r5", ended="2026-12-23T12:00:00+08:00", score=None)
+        r6 = self._round("lr:r6", ended="2026-12-28T10:00:00+08:00", score=130)
+        return {"r1": r1, "r2": r2, "r3": r3, "r4": r4, "r5": r5, "r6": r6}
+
+    def _insert_single_done(self, round_id, summary, created_at, finished_at=None, *, guide_id=None,
+                            model="deepseek-flash", effort="high"):
+        ev = ai.build_evidence(self.conn, round_id, analyze_audio=False, guide_id=guide_id)
+        updated = self.conn.execute("SELECT updated_at FROM rounds WHERE id = ?", (round_id,)).fetchone()["updated_at"]
+        prompt_version = ai.GUIDE_PROMPT_VERSION if guide_id else ai.PROMPT_VERSION
+        result_json = json.dumps({"summary": summary, "strengths": [], "issues": [], "drills": [], "data_limits": []}, ensure_ascii=False) if summary is not None else None
+        cur = self.conn.execute(
+            """INSERT INTO ai_reviews(round_id, provider, model, reasoning_effort, status, prompt_version, round_updated_at,
+                                      evidence_hash, evidence_json, result_json, raw_text, created_at, finished_at)
+               VALUES(?, 'deepseek', ?, ?, 'done', ?, ?, ?, ?, ?, 'raw', ?, ?)""",
+            (round_id, model, effort, prompt_version, updated, ai.evidence_hash(ev), ai.evidence_json(ev),
+             result_json, created_at, finished_at),
+        )
+        self.conn.commit()
+        return int(cur.lastrowid)
+
+    def _insert_single_active(self, round_id, status, created_at):
+        cur = self.conn.execute(
+            """INSERT INTO ai_reviews(round_id, provider, model, reasoning_effort, status, prompt_version,
+                                      round_updated_at, evidence_hash, evidence_json, created_at, started_at)
+               VALUES(?, 'deepseek', 'deepseek-flash', 'high', ?, ?, NULL, '', '{}', ?, ?)""",
+            (round_id, status, ai.PROMPT_VERSION, created_at, created_at),
+        )
+        self.conn.commit()
+        return int(cur.lastrowid)
+
+    def _insert_group(self, kind, scope, summary, created_at, finished_at=None, *, status="done",
+                      prompt_version=None, evidence_version=None, model="deepseek-flash", effort="high"):
+        has_guide = isinstance(scope.get("guide"), dict) if isinstance(scope, dict) else False
+        if prompt_version is None:
+            if kind == "coach":
+                prompt_version = coach.PROMPT_VERSION
+            elif has_guide:
+                prompt_version = group_ai.GROUP_GUIDE_PROMPT_VERSION
+            else:
+                prompt_version = group_ai.GROUP_PROMPT_VERSION
+        if evidence_version is None:
+            evidence_version = coach.EVIDENCE_VERSION if kind == "coach" else group_ai.GROUP_EVIDENCE_VERSION
+        result_json = json.dumps({"summary": summary, "findings": [], "actions": [], "data_limits": []}, ensure_ascii=False) if summary is not None else None
+        cur = self.conn.execute(
+            """INSERT INTO ai_group_reviews(kind, provider, model, reasoning_effort, status, prompt_version,
+                                            evidence_version, scope_key, scope_json, data_fingerprint, evidence_json,
+                                            result_json, raw_text, created_at, finished_at)
+               VALUES(?, 'deepseek', ?, ?, ?, ?, ?, NULL, ?, '', '', ?, 'raw', ?, ?)""",
+            (kind, model, effort, status, prompt_version, evidence_version,
+             json.dumps(scope, ensure_ascii=False), result_json, created_at, finished_at),
+        )
+        self.conn.commit()
+        return int(cur.lastrowid)
+
+    def test_empty_database_returns_none_and_service_shape(self):
+        self.assertEqual(group_ai.latest_report(self.conn), {"latest": None, "active": None})
+        status, payload = service.api_ai_latest_report(self.conn)
+        self.assertEqual(status, 200)
+        self.assertEqual(payload, {"ok": True, "latest": None, "active": None})
+
+    def test_latest_prefers_newest_done_with_summary_and_coalesce_order(self):
+        r1 = self._round("lo:r1", ended="2026-12-23T10:00:00+08:00", score=100)
+        r2 = self._round("lo:r2", ended="2026-12-23T11:00:00+08:00", score=120)
+        r3 = self._round("lo:r3", project="Other Project", ended="2026-12-24T10:00:00+08:00", score=200)
+        scope2 = {"rounds": [{"round_id": r1, "project_name": "Gridshot"}, {"round_id": r2, "project_name": "Gridshot"}]}
+        grid_pid = self._project_id("Gridshot", "aimlabs")
+        period_scope = {"period": {"project_id": grid_pid, "project_name": "Gridshot", "period_type": "day",
+                                   "period_start": "2026-12-23", "period_end": "2026-12-23"}}
+        coach_scope = {"coach": {"guide_id": self.GUIDE_ID, "guide_title": "测试自动复盘训练法", "guide_version": "test-1",
+                                 "days": 7, "range_start": "2026-12-21", "range_end": "2026-12-27"}}
+        single1 = self._insert_single_done(r1, "单局-较早", "2026-12-27T08:00:00+00:00", "2026-12-27T09:00:00+00:00")
+        selected1 = self._insert_group("selected", scope2, "对比-最新", "2026-12-27T08:30:00+00:00", "2026-12-27T12:00:00+00:00")
+        # 以下 done 报告更新的完成时间，但摘要为空/空白 → 忽略。
+        self._insert_group("period", period_scope, "", "2026-12-27T12:10:00+00:00", "2026-12-27T13:00:00+00:00")
+        self._insert_group("auto", {**scope2, "auto": {"mode": "all", "project_name": "全部项目"}}, None,
+                           "2026-12-27T13:10:00+00:00", "2026-12-27T14:00:00+00:00")
+        # failed 报告即使有摘要且更新，也不算。
+        self._insert_group("coach", coach_scope, "失败报告", "2026-12-27T14:10:00+00:00", "2026-12-27T15:00:00+00:00", status="failed")
+        # 完成时间早于 selected1，但创建时间更晚：排序按 COALESCE(finished_at, created_at)。
+        self._insert_group("selected", scope2, "对比-创建晚但完成早", "2026-12-27T20:00:00+00:00", "2026-12-27T09:30:00+00:00")
+        latest = group_ai.latest_report(self.conn)["latest"]
+        self.assertEqual((latest["kind"], latest["id"], latest["summary"]), ("selected", selected1, "对比-最新"))
+        # 无 finished_at 的 done 使用 created_at；12:30 晚于 12:00 → 成为最新。
+        single2 = self._insert_single_done(r2, "单局-以创建时间胜出", "2026-12-27T12:30:00+00:00", None)
+        latest = group_ai.latest_report(self.conn)["latest"]
+        self.assertEqual((latest["kind"], latest["id"]), ("single", single2))
+        self.assertIsNone(latest["finished_at"])
+        self.assertEqual(latest["created_at"], "2026-12-27T12:30:00+00:00")
+        # 跨表同一时间再按 id 降序：对比报告 id 更大 → 胜出。
+        tie = self._insert_group("selected", scope2, "对比-同时间胜出", "2026-12-27T12:30:00+00:00", "2026-12-27T12:30:00+00:00")
+        self.assertGreater(tie, single2)
+        latest = group_ai.latest_report(self.conn)["latest"]
+        self.assertEqual((latest["kind"], latest["id"], latest["summary"]), ("selected", tie, "对比-同时间胜出"))
+        # 纯空白摘要仍被忽略。
+        self._insert_group("auto", {**scope2, "auto": {"mode": "project", "project_name": "Gridshot"}}, "   ",
+                           "2026-12-27T16:00:00+00:00", "2026-12-27T16:00:00+00:00")
+        latest = group_ai.latest_report(self.conn)["latest"]
+        self.assertEqual((latest["kind"], latest["id"], latest["summary"]), ("selected", tie, "对比-同时间胜出"))
+        self.assertEqual((latest["project_name"], latest["round_count"]), ("Gridshot", 2))
+        self.assertNotEqual(latest["id"], single1)
+        self.assertNotEqual(latest["id"], r3)
+
+    def test_metadata_for_each_kind_round_count_and_guide(self):
+        ids = self._seed_week()
+        r1, r2, r3 = ids["r1"], ids["r2"], ids["r3"]
+        grid_pid = self._project_id("Gridshot", "aimlabs")
+        self._install_guide()
+        # 1. 单局（带训练法）
+        single_guide = self._insert_single_done(r1, "单局带训练法", "2026-12-27T01:00:00+00:00",
+                                                 "2026-12-27T01:00:05+00:00", guide_id=self.GUIDE_ID)
+        data = group_ai.latest_report(self.conn)
+        self.assertIsNone(data["active"])
+        item = data["latest"]
+        self.assertEqual(set(item), self.ITEM_KEYS)
+        self.assertEqual((item["kind"], item["id"], item["round_id"], item["status"], item["summary"]),
+                         ("single", single_guide, r1, "done", "单局带训练法"))
+        self.assertEqual((item["created_at"], item["finished_at"], item["model"], item["reasoning_effort"]),
+                         ("2026-12-27T01:00:00+00:00", "2026-12-27T01:00:05+00:00", "deepseek-flash", "high"))
+        self.assertFalse(item["stale"])
+        self.assertEqual(item["stale_reasons"], [])
+        self.assertEqual((item["project_name"], item["round_count"], item["mode"]), ("Gridshot", 1, None))
+        self.assertEqual(item["used_guide"], {"id": self.GUIDE_ID, "title": "测试自动复盘训练法", "version": "test-1"})
+        # 2. 单局（不带训练法，较新）
+        single_plain = self._insert_single_done(r2, "单局无训练法", "2026-12-27T02:00:00+00:00", "2026-12-27T02:00:05+00:00")
+        item = group_ai.latest_report(self.conn)["latest"]
+        self.assertEqual((item["kind"], item["id"], item["round_id"], item["project_name"], item["round_count"],
+                          item["mode"], item["used_guide"], item["stale"]),
+                         ("single", single_plain, r2, "Gridshot", 1, None, None, False))
+        # 3. selected：去重项目名用「、」连接
+        selected = self._insert_group("selected", {"rounds": [
+            {"round_id": r1, "project_name": "Gridshot"},
+            {"round_id": r2, "project_name": "Gridshot"},
+            {"round_id": r3, "project_name": "Other Project"},
+        ]}, "对比结论", "2026-12-27T03:00:00+00:00", "2026-12-27T03:00:05+00:00")
+        item = group_ai.latest_report(self.conn)["latest"]
+        self.assertEqual((item["kind"], item["id"], item["round_id"], item["project_name"], item["round_count"],
+                          item["mode"], item["used_guide"], item["stale"]),
+                         ("selected", selected, None, "Gridshot、Other Project", 3, None, None, False))
+        # 4. auto project 模式 + 训练法
+        auto_scope = {
+            "rounds": [{"round_id": r1, "project_name": "Gridshot"}, {"round_id": r2, "project_name": "Gridshot"}],
+            "auto": {"mode": "project", "every_n": 2, "project_id": grid_pid, "project_name": "Gridshot",
+                     "rule_id": 1, "skipped_before": 0},
+            "guide": {"id": self.GUIDE_ID, "title": "测试自动复盘训练法", "version": "test-1"},
+        }
+        auto_project = self._insert_group("auto", auto_scope, "自动项目结论", "2026-12-27T04:00:00+00:00", "2026-12-27T04:00:05+00:00")
+        item = group_ai.latest_report(self.conn)["latest"]
+        self.assertEqual((item["kind"], item["id"], item["project_name"], item["round_count"], item["mode"], item["stale"]),
+                         ("auto", auto_project, "Gridshot", 2, "project", False))
+        self.assertEqual(item["used_guide"], {"id": self.GUIDE_ID, "title": "测试自动复盘训练法", "version": "test-1"})
+        # 5. auto all 模式
+        auto_all = self._insert_group("auto", {
+            "rounds": [{"round_id": r1, "project_name": "Gridshot"}, {"round_id": r2, "project_name": "Gridshot"},
+                       {"round_id": r3, "project_name": "Other Project"}],
+            "auto": {"mode": "all", "every_n": 3, "project_id": None, "project_name": "全部项目", "rule_id": 2, "skipped_before": 0},
+        }, "自动全部结论", "2026-12-27T05:00:00+00:00", "2026-12-27T05:00:05+00:00")
+        item = group_ai.latest_report(self.conn)["latest"]
+        self.assertEqual((item["kind"], item["id"], item["project_name"], item["round_count"], item["mode"],
+                          item["used_guide"], item["stale"]),
+                         ("auto", auto_all, "全部项目", 3, "all", None, False))
+        # 6. period：scope.period.project_name + 周期内已确认对局数（r1、r2、r4=3；r5 不完整、r6 在下周、r3 属别的项目）
+        period = self._insert_group("period", {"period": {
+            "project_id": grid_pid, "project_name": "Gridshot", "game": "aimlabs", "period_type": "week",
+            "period_start": "2026-12-21", "period_end": "2026-12-27",
+        }}, "周期结论", "2026-12-27T06:00:00+00:00", "2026-12-27T06:00:05+00:00")
+        item = group_ai.latest_report(self.conn)["latest"]
+        self.assertEqual((item["kind"], item["id"], item["round_id"], item["project_name"], item["round_count"],
+                          item["mode"], item["used_guide"], item["stale"]),
+                         ("period", period, None, "Gridshot", 3, None, None, False))
+        # 7. coach：训练法标题，round_count=null
+        coach_row = self._insert_group("coach", {"coach": {
+            "guide_id": self.GUIDE_ID, "guide_title": "测试自动复盘训练法", "guide_version": "test-1", "days": 7,
+            "range_start": "2026-12-21", "range_end": "2026-12-27",
+        }}, "教练结论", "2026-12-27T07:00:00+00:00", "2026-12-27T07:00:05+00:00")
+        item = group_ai.latest_report(self.conn)["latest"]
+        self.assertEqual((item["kind"], item["id"], item["round_id"], item["project_name"], item["round_count"],
+                          item["mode"], item["used_guide"], item["stale"]),
+                         ("coach", coach_row, None, "测试自动复盘训练法", None, None, None, False))
+
+    def test_single_stale_and_group_stale_surface_in_latest(self):
+        r1 = self._round("ls:r1", ended="2026-12-23T10:00:00+08:00", score=100)
+        r2 = self._round("ls:r2", ended="2026-12-23T11:00:00+08:00", score=120)
+        single = self._insert_single_done(r1, "单局结论", "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:05+00:00")
+        item = group_ai.latest_report(self.conn)["latest"]
+        self.assertEqual((item["kind"], item["id"], item["stale"], item["stale_reasons"]), ("single", single, False, []))
+        # 单局 stale 沿用 ai._review_dict 口径：改分/备注后 round.updated_at 变化。
+        self.conn.execute("UPDATE rounds SET score = 111, updated_at = '2026-01-02T00:00:00+00:00' WHERE id = ?", (r1,))
+        self.conn.commit()
+        item = group_ai.latest_report(self.conn)["latest"]
+        self.assertEqual((item["kind"], item["id"]), ("single", single))
+        self.assertTrue(item["stale"])
+        self.assertIn("这一局的数据或备注在复盘后有改动", "；".join(item["stale_reasons"]))
+        self.conn.execute("UPDATE ai_reviews SET prompt_version = ? WHERE id = ?", (ai.PROMPT_VERSION - 1, single))
+        self.conn.commit()
+        item = group_ai.latest_report(self.conn)["latest"]
+        self.assertIn("旧版提示词", "；".join(item["stale_reasons"]))
+        self.conn.execute("UPDATE ai_reviews SET prompt_version = ? WHERE id = ?", (ai.PROMPT_VERSION, single))
+        self.conn.commit()
+        item = group_ai.latest_report(self.conn)["latest"]
+        self.assertEqual(item["stale_reasons"], ["这一局的数据或备注在复盘后有改动"])
+        # 较新的 selected 对比（真实建任务 + mock 生成）成为最新；改来源对局后 stale 仍返回。
+        self._configured()
+        status, created = group_ai.create_group_review(self.conn, {
+            "kind": "selected", "round_ids": [r1, r2], "model": "deepseek-flash", "effort": "high",
+        }, start_thread=False)
+        self.assertEqual(status, 202)
+        group_id = created["review"]["id"]
+        fake = {"content": json.dumps({"summary": "对比结论", "findings": [], "actions": [], "data_limits": []}, ensure_ascii=False),
+                "finish_reason": "stop", "model": "deepseek-flash", "usage": {}}
+        with mock.patch.object(ai, "_chat_completion", return_value=fake):
+            group_ai.run_group_review(group_id)
+        item = group_ai.latest_report(self.conn)["latest"]
+        self.assertEqual((item["kind"], item["id"], item["summary"], item["stale"]), ("selected", group_id, "对比结论", False))
+        self.conn.execute("UPDATE rounds SET score = 121, updated_at = '2026-01-03T00:00:00+00:00' WHERE id = ?", (r2,))
+        self.conn.commit()
+        item = group_ai.latest_report(self.conn)["latest"]
+        self.assertEqual((item["kind"], item["id"]), ("selected", group_id))
+        self.assertTrue(item["stale"])
+        self.assertIn("生成后来源对局或数据发生改动", "；".join(item["stale_reasons"]))
+
+    def test_active_selection_fields_and_fallback(self):
+        r1 = self._round("la:r1", ended="2026-12-23T10:00:00+08:00", score=100)
+        r2 = self._round("la:r2", ended="2026-12-23T11:00:00+08:00", score=120)
+        r3 = self._round("la:r3", project="Other Project", ended="2026-12-24T10:00:00+08:00", score=200)
+        grid_pid = self._project_id("Gridshot", "aimlabs")
+        single_id = self._insert_single_active(r1, "queued", "2026-12-28T01:00:00+00:00")
+        period_id = self._insert_group("period", {"period": {
+            "project_id": grid_pid, "project_name": "Gridshot", "period_type": "week",
+            "period_start": "2026-12-21", "period_end": "2026-12-27",
+        }}, None, "2026-12-28T01:30:00+00:00", status="queued")
+        auto_id = self._insert_group("auto", {
+            "rounds": [{"round_id": r1, "project_name": "Gridshot"}, {"round_id": r2, "project_name": "Gridshot"}],
+            "auto": {"mode": "project", "every_n": 2, "project_id": grid_pid, "project_name": "Gridshot",
+                     "rule_id": 1, "skipped_before": 0},
+        }, None, "2026-12-28T02:00:00+00:00", status="running")
+        coach_id = self._insert_group("coach", {"coach": {
+            "guide_id": self.GUIDE_ID, "guide_title": "测试自动复盘训练法", "guide_version": "test-1", "days": 7,
+            "range_start": "2026-12-21", "range_end": "2026-12-27",
+        }}, None, "2026-12-28T02:30:00+00:00", status="preparing")
+        selected_id = self._insert_group("selected", {"rounds": [
+            {"round_id": r1, "project_name": "Gridshot"},
+            {"round_id": r2, "project_name": "Gridshot"},
+            {"round_id": r3, "project_name": "Other Project"},
+        ]}, None, "2026-12-28T03:00:00+00:00", status="queued")
+        data = group_ai.latest_report(self.conn)
+        self.assertIsNone(data["latest"])
+        active = data["active"]
+        self.assertEqual(set(active), self.ITEM_KEYS)
+        self.assertEqual((active["kind"], active["id"], active["round_id"], active["status"], active["summary"],
+                          active["stale"], active["stale_reasons"], active["project_name"], active["round_count"],
+                          active["mode"], active["used_guide"]),
+                         ("selected", selected_id, None, "queued", None, False, [], "Gridshot、Other Project", 3, None, None))
+        self.assertEqual((active["model"], active["reasoning_effort"], active["created_at"], active["finished_at"]),
+                         ("deepseek-flash", "high", "2026-12-28T03:00:00+00:00", None))
+        # 最新一项 done 但无摘要 → 不算 latest；active 回退到 coach(preparing)。
+        self.conn.execute("UPDATE ai_group_reviews SET status = 'done', finished_at = '2026-12-28T03:01:00+00:00' WHERE id = ?", (selected_id,))
+        self.conn.commit()
+        data = group_ai.latest_report(self.conn)
+        self.assertIsNone(data["latest"])
+        active = data["active"]
+        self.assertEqual((active["kind"], active["id"], active["status"], active["project_name"], active["round_count"], active["mode"]),
+                         ("coach", coach_id, "preparing", "测试自动复盘训练法", None, None))
+        # coach 失败 → auto(running)。
+        self.conn.execute("UPDATE ai_group_reviews SET status = 'failed', finished_at = '2026-12-28T03:02:00+00:00' WHERE id = ?", (coach_id,))
+        self.conn.commit()
+        active = group_ai.latest_report(self.conn)["active"]
+        self.assertEqual((active["kind"], active["id"], active["status"], active["project_name"], active["round_count"], active["mode"]),
+                         ("auto", auto_id, "running", "Gridshot", 2, "project"))
+        # auto 完成但无摘要 → active 回退到 period(queued)，latest 仍 None。
+        self.conn.execute("UPDATE ai_group_reviews SET status = 'done', finished_at = '2026-12-28T03:03:00+00:00' WHERE id = ?", (auto_id,))
+        self.conn.commit()
+        data = group_ai.latest_report(self.conn)
+        self.assertIsNone(data["latest"])
+        active = data["active"]
+        self.assertEqual((active["kind"], active["id"], active["status"], active["project_name"], active["round_count"], active["mode"]),
+                         ("period", period_id, "queued", "Gridshot", 2, None))
+        # period 完成且有摘要 → latest=period；active 回退到 single(queued)。
+        self.conn.execute("UPDATE ai_group_reviews SET status = 'done', result_json = ?, finished_at = '2026-12-28T03:05:00+00:00' WHERE id = ?",
+                          (json.dumps({"summary": "周期已完成"}, ensure_ascii=False), period_id))
+        self.conn.commit()
+        data = group_ai.latest_report(self.conn)
+        self.assertEqual((data["latest"]["kind"], data["latest"]["id"], data["latest"]["summary"], data["latest"]["stale"]),
+                         ("period", period_id, "周期已完成", False))
+        active = data["active"]
+        self.assertEqual((active["kind"], active["id"], active["round_id"], active["status"], active["summary"],
+                          active["stale"], active["project_name"], active["round_count"], active["mode"], active["used_guide"]),
+                         ("single", single_id, r1, "queued", None, False, "Gridshot", 1, None, None))
+        # single 完成 → active=None；latest=single（finished_at 更新）。
+        self.conn.execute("UPDATE ai_reviews SET status = 'done', result_json = ?, finished_at = '2026-12-28T03:10:00+00:00' WHERE id = ?",
+                          (json.dumps({"summary": "单局已完成"}, ensure_ascii=False), single_id))
+        self.conn.commit()
+        data = group_ai.latest_report(self.conn)
+        self.assertIsNone(data["active"])
+        self.assertEqual((data["latest"]["kind"], data["latest"]["id"], data["latest"]["summary"], data["latest"]["stale"]),
+                         ("single", single_id, "单局已完成", False))
+        self.assertEqual(data["latest"]["finished_at"], "2026-12-28T03:10:00+00:00")
+
+
+class AutoReviewServiceTests(AutoReviewFixtureMixin, TempDataCase):
+    """服务层接口：自动复盘 workspace/settings/rules/import/delete 与最新报告。"""
+
+    def test_service_workspace_settings_rules_import_delete_and_errors(self):
+        with mock.patch.object(service, "_auto_review_busy", return_value=False):
+            status, ws = service.api_ai_auto_workspace(self.conn)
+            self.assertEqual(status, 200)
+            self.assertTrue(ws["ok"])
+            self.assertFalse(ws["status"]["busy"])
+            self.assertEqual(ws["status"]["state"], "disabled")
+            status, ws = service.api_ai_auto_settings(self.conn, {"enabled": True})
+            self.assertEqual(status, 200)
+            self.assertTrue(ws["settings"]["enabled"])
+            self.assertTrue(ws["ok"])
+            status, err = service.api_ai_auto_settings(self.conn, {"mode": "weird"})
+            self.assertEqual(status, 400)
+            self.assertFalse(err["ok"])
+            self.assertIn("触发方式", err["error"])
+            self.assertEqual(auto_review.get_settings(self.conn)["mode"], "project")
+            status, err = service.api_ai_auto_settings(self.conn, {"guide_id": "missing-guide"})
+            self.assertEqual(status, 404)
+            self.assertEqual(err, {"ok": False, "error": "没有找到这个本机训练法包"})
+            status, err = service.api_ai_auto_settings(self.conn, "not-a-dict")
+            self.assertEqual(status, 400)
+            self.assertFalse(err["ok"])
+            self.add_round("svc:r1", game="kovaaks", project=self.P_GRID, score=100, ended="2026-12-28T10:00:00+08:00", video=False)
+            pid = self._project_id(self.P_GRID)
+            status, data = service.api_ai_auto_rule_save(self.conn, {"scope": "project", "project_id": pid, "every_n": 3})
+            self.assertEqual(status, 200)
+            self.assertEqual(len(data["rules"]), 1)
+            self.assertTrue(data["rules"][0]["enabled"])
+            rule_id = data["rules"][0]["id"]
+            self.assertEqual((data["rules"][0]["pending"], data["rules"][0]["remaining"]), (0, 3))
+            status, err = service.api_ai_auto_rule_save(self.conn, {"scope": "project", "project_id": pid, "every_n": 51})
+            self.assertEqual(status, 400)
+            self.assertFalse(err["ok"])
+            status, err = service.api_ai_auto_rule_save(self.conn, {"scope": "project", "project_id": 99999, "every_n": 3})
+            self.assertEqual(status, 400)
+            # 关闭主开关后导入：导入不改主开关。
+            status, data = service.api_ai_auto_settings(self.conn, {"enabled": False})
+            self.assertEqual(status, 200)
+            self.assertFalse(data["settings"]["enabled"])
+            self._install_guide()
+            status, data = service.api_ai_auto_import_guide(self.conn, {})
+            self.assertEqual(status, 200)
+            self.assertTrue(data["ok"])
+            self.assertEqual(len(data["imported"]), 1)
+            self.assertEqual(data["imported"][0]["project_name"], self.P_GRID)
+            self.assertEqual(data["imported"][0]["every_n"], 20)
+            self.assertFalse(data["imported"][0]["created"])  # 已有规则被更新
+            self.assertEqual(data["imported"][0]["rule_id"], rule_id)
+            self.assertEqual(data["settings"]["mode"], "project")
+            self.assertFalse(data["settings"]["enabled"])  # 不自动打开主开关
+            self.assertEqual(len(data["rules"]), 1)
+            self.assertEqual(data["rules"][0]["every_n"], 20)
+            self.assertEqual(data["rules"][0]["source"], "guide")
+            self.assertEqual(len(data["guide_suggestions"]), 1)
+            with mock.patch.object(service, "_auto_review_busy", return_value=True):
+                status, data = service.api_ai_auto_workspace(self.conn)
+            self.assertEqual(status, 200)
+            self.assertTrue(data["status"]["busy"])
+            # 删除：存在→200；不存在→404；缺 id→400。
+            status, data = service.api_ai_auto_rule_delete(self.conn, {"id": rule_id})
+            self.assertEqual(status, 200)
+            self.assertEqual(data["rules"], [])
+            status, err = service.api_ai_auto_rule_delete(self.conn, {"id": rule_id})
+            self.assertEqual(status, 404)
+            self.assertFalse(err["ok"])
+            status, err = service.api_ai_auto_rule_delete(self.conn, {})
+            self.assertEqual(status, 400)
+            self.assertFalse(err["ok"])
+
+    def test_routes_and_busy_helper(self):
+        source = inspect.getsource(service)
+        self.assertIn("自动复盘 as auto_review", source)
+        get_src = inspect.getsource(service.Handler.do_GET)
+        post_src = inspect.getsource(service.Handler.do_POST)
+        for route in ("/api/ai/auto-reviews", "/api/ai/latest-report"):
+            self.assertIn(f'path == "{route}"', get_src)
+        for route in ("/api/ai/auto-reviews/settings", "/api/ai/auto-reviews/rules",
+                      "/api/ai/auto-reviews/rules/delete", "/api/ai/auto-reviews/import-guide"):
+            self.assertIn(f'path == "{route}"', post_src)
+        self.assertIn("api_ai_auto_workspace(conn)", get_src)
+        self.assertIn("api_ai_latest_report(conn)", get_src)
+        self.assertIn("api_ai_auto_settings(conn, body)", post_src)
+        self.assertIn("api_ai_auto_rule_save(conn, body)", post_src)
+        self.assertIn("api_ai_auto_rule_delete(conn, body)", post_src)
+        self.assertIn("api_ai_auto_import_guide(conn, body)", post_src)
+        manager = mock.Mock()
+        manager.state.return_value = {"recording": True}
+        with mock.patch.object(service.capture, "get_manager", return_value=manager), \
+                mock.patch.object(service.capture, "foreground_game") as fg:
+            self.assertTrue(service._auto_review_busy())
+            fg.assert_not_called()
+        manager.state.return_value = {"recording": False}
+        with mock.patch.object(service.capture, "get_manager", return_value=manager), \
+                mock.patch.object(service.capture, "foreground_game", return_value={"hwnd": 1}):
+            self.assertTrue(service._auto_review_busy())
+        with mock.patch.object(service.capture, "get_manager", return_value=manager), \
+                mock.patch.object(service.capture, "foreground_game", return_value=None):
+            self.assertFalse(service._auto_review_busy())
+        with mock.patch.object(service.capture, "get_manager", side_effect=RuntimeError("boom")):
+            self.assertFalse(service._auto_review_busy())
+
+
+class AutoReviewLauncherTests(TempDataCase):
+    """启动器后台循环：每轮 scan 之后调用自动复盘，并传入 recording/前台游戏 busy。"""
+
+    def _load_launcher(self):
+        import importlib.util
+        root = Path(__file__).resolve().parents[1]
+        spec = importlib.util.spec_from_file_location("aimlog_launcher_auto_test", root / "启动器.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_background_calls_auto_review_with_busy_after_scan(self):
+        source = (Path(__file__).resolve().parents[1] / "启动器.py").read_text(encoding="utf-8")
+        self.assertIn("自动复盘 as auto_review", source)
+        block = source[source.index("def _background("):source.index("def run_server(")]
+        self.assertLess(block.index("scan_and_import"), block.index("auto_review.check_and_queue"))
+        self.assertLess(block.index("auto_review.check_and_queue"), block.index("retention.apply"))
+        self.assertIn('busy = bool(capture.get_manager().state().get("recording")) or capture.foreground_game() is not None', block)
+        self.assertIn("auto_review.check_and_queue(conn, busy=busy)", block)
+        self.assertIn('logging.exception("auto review check failed")', block)
+        module = self._load_launcher()
+        calls = []
+        manager = mock.Mock()
+        manager.state.return_value = {"recording": False}
+
+        def scan(_conn):
+            calls.append("scan")
+
+        def check(_conn, **kwargs):
+            calls.append(("check", kwargs.get("busy")))
+            return {"reason": "ok", "triggered": [], "waiting": [], "errors": []}
+
+        def retain(_conn):
+            calls.append("retention")
+
+        def run_once(recording=False, foreground=None):
+            calls.clear()
+            manager.state.return_value = {"recording": recording}
+            stop = mock.Mock()
+            stop.is_set.side_effect = [False, True]
+            with mock.patch.object(module.importer, "scan_and_import", side_effect=scan), \
+                    mock.patch.object(module.auto_review, "check_and_queue", side_effect=check), \
+                    mock.patch.object(module.retention, "apply", side_effect=retain), \
+                    mock.patch.object(module.capture, "get_manager", return_value=manager), \
+                    mock.patch.object(module.capture, "foreground_game", return_value=foreground), \
+                    mock.patch.object(module.db, "get_setting", return_value="5"), \
+                    mock.patch.object(module.db, "get_setting_bool", return_value=True), \
+                    mock.patch.object(module.paths, "get_data_dir", return_value=Path(self.tmp.name)):
+                module._background(stop, 52731)
+
+        run_once(recording=False, foreground=None)
+        self.assertEqual(calls, ["scan", ("check", False), "retention"])
+        run_once(recording=False, foreground={"hwnd": 1})
+        self.assertEqual(calls, ["scan", ("check", True), "retention"])
+        run_once(recording=True, foreground=None)
+        self.assertEqual(calls, ["scan", ("check", True), "retention"])
+
+
 class QuitClosesUiTests(unittest.TestCase):
     """退出 AimLog 不能把连不上本地服务的 Edge 壳留在桌面上。"""
 
@@ -4423,7 +6186,7 @@ class ConclusionFirstReviewTests(unittest.TestCase):
         self.assertIn(".review-limits > summary", self.css)
         self.assertIn("border-left: 3px solid var(--accent)", self.css)
         versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
-        self.assertEqual(versions, ["20261228-conclusion", "20261228-conclusion"])
+        self.assertEqual(versions, ["20261228-autoreview", "20261228-autoreview"])
 
 
 class LongCopyContrastTests(unittest.TestCase):
@@ -4552,6 +6315,140 @@ class LongCopyContrastTests(unittest.TestCase):
         self.assertEqual(len(set(versions)), 1, "样式与脚本资源版本应一致")
         self.assertEqual(len(re.findall(r"--body:", self.css)), 2, "--body 需同时定义在深浅主题")
         self.assertEqual(len(re.findall(r"--body-label:", self.css)), 2, "--body-label 需同时定义在深浅主题")
+
+
+class AutoReviewUiTests(unittest.TestCase):
+    """自动复盘页签与总览最近 AI 复盘报告卡：前端接线、深链、样式与资源版本。"""
+
+    ROOT = Path(__file__).resolve().parents[1]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.js = (cls.ROOT / "界面资源" / "界面.js").read_text(encoding="utf-8")
+        cls.css = (cls.ROOT / "界面资源" / "样式.css").read_text(encoding="utf-8")
+        cls.html = (cls.ROOT / "界面资源" / "首页.html").read_text(encoding="utf-8")
+
+    @staticmethod
+    def _js_fn(js, name, next_name):
+        start = js.index("function " + name + "(")
+        end = js.index("function " + next_name + "(", start)
+        return js[start:end]
+
+    def test_overview_replaces_today_scored_with_latest_ai_report(self):
+        self.assertNotIn("今日有效成绩", self.js)
+        overview = self._js_fn(self.js, "renderOverview", "bindRoundTrigger")
+        self.assertIn("/api/ai/latest-report", overview)
+        self.assertIn("overviewAiCardHtml(latestData)", overview)
+        row = overview[overview.index('<div class="stat-row">'):overview.index('<div class="ov-bottom">')]
+        labels = ["今日局数", "今日时长", "本周新纪录", "累计与项目", "待确认记录"]
+        positions = [row.index(x) for x in labels]
+        self.assertEqual(positions, sorted(positions), "六张统计卡顺序应为 今日→本周→累计→待确认→AI 复盘")
+        self.assertLess(row.index("待确认记录"), row.index("overviewAiCardHtml(latestData)"))
+        self.assertNotIn("本周新纪录", row[:row.index("今日局数")])
+        self.assertNotIn("今日有效成绩", row)
+        self.assertIn("aiCard.addEventListener('click', open)", overview)
+        self.assertIn("aiCard.addEventListener('keydown'", overview)
+
+        card = self._js_fn(self.js, "overviewAiCardHtml", "openAiReport")
+        for needle in ("latest.summary", "ai-stat-summary", "查看 →", "data-ai-review-kind", "data-ai-review-id",
+                       "data-ai-round-id", "data-ai-group-kind", "还没有 AI 复盘", "新报告生成中", "来源已变"):
+            self.assertIn(needle, card)
+        self.assertIn("latest || active", card)
+        open_fn = self._js_fn(self.js, "openAiReport", "scrollToReport")
+        self.assertIn("state.coach.openReport = target || null", open_fn)
+        self.assertIn("location.hash = 'coach'", open_fn)
+
+    def test_deep_link_opens_exact_report_and_falls_back_when_out_of_page(self):
+        rc = self._js_fn(self.js, "renderCoach", "coachRangeLabel")
+        self.assertIn("state.coach.openReport = null", rc)
+        self.assertIn("target.kind === 'single'", rc)
+        self.assertIn("state.coach.reviewId = Number(target.id)", rc)
+        self.assertIn("state.coach.roundId = Number(target.roundId)", rc)
+        self.assertIn("state.coach.groupActiveId = Number(target.id)", rc)
+        self.assertIn("state.coach.coachActiveId = Number(target.id)", rc)
+        self.assertIn("scrollToReport('#coach-result')", rc)
+        self.assertIn("scrollToReport('#group-detail')", rc)
+        self.assertIn("scrollToReport('#coach-compare-report')", rc)
+        self.assertIn("/api/rounds/' + state.coach.roundId", rc)
+
+        refresh = self._js_fn(self.js, "refreshCoachReviews", "scheduleCoachPoll")
+        self.assertIn("'/api/ai/reviews/' + wanted", refresh)
+        self.assertIn("unshift(extra)", refresh)
+
+        group = self._js_fn(self.js, "renderCoachGroup", "bindGroupRegenerate")
+        self.assertIn("auto_reports", group)
+        self.assertIn("'/api/ai/group-reviews/' + state.coach.groupActiveId", group)
+        compare = self._js_fn(self.js, "renderCoachCompare", "groupProjectName")
+        self.assertIn("'/api/ai/group-reviews/' + state.coach.coachActiveId", compare)
+        self.assertIn("reports.unshift(extra)", compare)
+
+        self.assertIn("function aiReviewTarget(", self.js)
+        self.assertIn("function aiReviewContextText(", self.js)
+        self.assertIn("coach: '教练对照'", self.js)
+        self.assertIn("auto: '自动复盘'", self.js)
+
+    def test_auto_tab_ui_and_api_wiring(self):
+        tabs = self._js_fn(self.js, "coachTabsHtml", "bindCoachTabs")
+        self.assertIn('data-coach-tab="auto"', tabs)
+        self.assertIn("自动复盘</button>", tabs)
+        bind_tabs = self._js_fn(self.js, "bindCoachTabs", "clearCoachTimers")
+        self.assertIn("'auto'", bind_tabs)
+        render = self._js_fn(self.js, "renderCoach", "coachRangeLabel")
+        self.assertIn("renderCoachAuto", render)
+
+        auto = self._js_fn(self.js, "renderCoachAuto", "autoRuleById")
+        for needle in ("/api/ai/auto-reviews", "autoStatusHtml(data)", "autoProjectSectionHtml(data)",
+                       "autoAllSectionHtml(data)", "autoGuideCardHtml(data)", "autoReportsHtml(data)",
+                       "auto-master", "auto-offpeak", "按项目分别触发", "所有项目一起触发"):
+            self.assertIn(needle, auto)
+        reports = self._js_fn(self.js, "autoReportsHtml", "renderCoachAuto")
+        for needle in ("自动复盘记录", "data-auto-report", "查看报告", "在对比 / 周期中查看", "reviewStaleLabel"):
+            self.assertIn(needle, reports)
+        guide = self._js_fn(self.js, "autoGuideCardHtml", "autoReportsHtml")
+        for needle in ("从训练法导入每项局数", "自动复盘时结合训练法", "auto-guide-select", "训练法日常处方建议"):
+            self.assertIn(needle, guide)
+        status = self._js_fn(self.js, "autoStatusHtml", "autoRuleRowHtml")
+        for needle in ("高峰时段暂停", "正在让路给录制或游戏", "正在自动提交", "自动复盘运行中", "自动复盘未开启"):
+            self.assertIn(needle, status)
+        row = self._js_fn(self.js, "autoRuleRowHtml", "autoProjectSectionHtml")
+        for needle in ("rule.pending", "rule.remaining", "data-auto-n", "data-auto-rule-save",
+                       "data-auto-rule-toggle", "data-auto-rule-delete", "来自训练法"):
+            self.assertIn(needle, row)
+
+        controls = self._js_fn(self.js, "bindAutoControls", "scheduleAutoPoll")
+        for needle in ("/api/ai/auto-reviews/settings", "/api/ai/auto-reviews/rules",
+                       "/api/ai/auto-reviews/rules/delete", "/api/ai/auto-reviews/import-guide",
+                       "开启并允许自动计费", "切换并重新计数", "data-auto-mode", "data-auto-rule-toggle",
+                       "data-auto-rule-delete", "data-auto-report", "auto-all-add", "auto-add-rule",
+                       "auto-go-key", "auto-open-group", "guide_id"):
+            self.assertIn(needle, controls)
+        self.assertIn("请先在「单局复盘」页配置 DeepSeek API Key", controls)
+        poll = self._js_fn(self.js, "scheduleAutoPoll", "openRetentionModal")
+        self.assertIn("state.coach.auto.pollTimer", poll)
+        self.assertIn("/api/ai/auto-reviews", poll)
+        self.assertIn("自动复盘已完成", poll)
+        clear = self._js_fn(self.js, "clearCoachTimers", "coachMoney")
+        self.assertIn("auto?.pollTimer", clear)
+
+        # 对比 / 周期页支持自动复盘报告：标题、历史、重生成、轮询与“查看报告”跳转。
+        self.assertIn("自动复盘 · ${groupProjectName(r)} · ${n} 局", self.js)
+        self.assertIn("重新生成这份自动复盘", self.js)
+        regen = self._js_fn(self.js, "bindGroupRegenerate", "updateGroupDetail")
+        self.assertIn("cur.kind === 'auto'", regen)
+        self.assertIn("kind: 'auto'", regen)
+        self.assertIn("cur.scope?.auto", regen)
+        self.assertIn("auto_reports", self._js_fn(self.js, "groupAllReports", "currentGroupReport"))
+        self.assertIn("auto_reports", self._js_fn(self.js, "scheduleGroupPoll", "maybeShowPeriodDue"))
+
+    def test_styles_and_resource_versions(self):
+        for sel in (".stat-card.stat-ai", ".ai-stat-summary", ".ai-stat-go", ".auto-rule", ".auto-status-on",
+                    ".auto-status-warn", ".auto-status-wait", ".auto-mode-row", ".auto-guide-row",
+                    ".auto-report-row", ".auto-option-row"):
+            self.assertIn(sel, self.css)
+        self.assertIn("-webkit-line-clamp: 2", self.css)
+        self.assertIn("grid-template-columns: repeat(6, minmax(0, 1fr))", self.css)
+        versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
+        self.assertEqual(versions, ["20261228-autoreview", "20261228-autoreview"])
 
 
 if __name__ == "__main__":

@@ -27,6 +27,7 @@ const state = {
   _summaryAnchor: null,
   coach: { roundId: null, reviewId: null, reviews: [], config: null, rounds: [], pollTimer: null, refreshTimer: null, busy: false,
     tab: 'single', groupActiveId: null, groupPollTimer: null, groupBusy: false, workspace: null,
+    auto: { data: null, sig: '', pollTimer: null }, openReport: null,
     coachGuideId: null, coachDays: 7, coachPreview: null, coachReports: [], coachActiveId: null,
     coachPollTimer: null, coachBusy: false, hasGuide: false,
     guidesLoaded: false, guides: [], guideId: null, useGuide: null,
@@ -536,9 +537,76 @@ function recentRow(r) {
   </div></li>`;
 }
 
+/* --------------------------------------------- 最近 AI 复盘（总览卡） */
+
+const AI_REVIEW_KIND_LABEL = { single: '单局复盘', selected: '对比复盘', period: '周期复盘', auto: '自动复盘', coach: '教练对照' };
+
+function aiReviewKindLabel(kind) { return AI_REVIEW_KIND_LABEL[kind] || 'AI 复盘'; }
+
+function aiReviewContextText(r) {
+  if (!r) return '';
+  const name = r.project_name || '';
+  const rounds = r.round_count ? `${r.round_count} 局` : '';
+  if (r.kind === 'auto') {
+    if (r.mode === 'all') return ['全部项目', rounds].filter(Boolean).join(' · ');
+    return [name, rounds].filter(Boolean).join(' · ');
+  }
+  if (r.kind === 'single' || r.kind === 'coach') return name;
+  return [name, rounds].filter(Boolean).join(' · ');
+}
+
+function aiReviewTarget(r) {
+  if (!r) return null;
+  if (r.kind === 'single') return { kind: 'single', id: Number(r.id), roundId: Number(r.round_id) || null };
+  if (r.kind === 'coach') return { kind: 'coach', id: Number(r.id) };
+  return { kind: 'group', id: Number(r.id), groupKind: r.kind };
+}
+
+function overviewAiCardHtml(data) {
+  const latest = data?.latest || null;
+  const active = data?.active || null;
+  const shown = latest || active;
+  const target = aiReviewTarget(shown);
+  const attrs = target
+    ? ` data-ai-review-kind="${esc(target.kind)}" data-ai-review-id="${target.id}" data-ai-round-id="${target.roundId || ''}" data-ai-group-kind="${esc(target.groupKind || '')}"`
+    : '';
+  if (!shown) {
+    return `<div class="card stat-card stat-ai stat-ai-empty" id="ov-ai-report" role="button" tabindex="0" aria-label="AI 复盘报告：还没有报告，点击去 AI 复盘页生成"${attrs}>
+      <div><div class="stat-label">AI 复盘报告</div><div class="ai-stat-empty">还没有 AI 复盘</div></div>
+      <div class="stat-sub">点这里去生成第一份 →</div>
+    </div>`;
+  }
+  const kind = aiReviewKindLabel(shown.kind);
+  const ctx = aiReviewContextText(shown);
+  const live = active && latest ? '新报告生成中' : '';
+  const summary = latest ? String(latest.summary || '').trim() : '';
+  const dt = dateTimeParts(shown.created_at || shown.finished_at);
+  const meta = [live, kind, `${dt.date.slice(5)} ${dt.time}`.trim(), ctx, shown.stale ? '来源已变' : ''].filter(Boolean).join(' · ');
+  return `<div class="card stat-card stat-ai" id="ov-ai-report" role="button" tabindex="0" aria-label="最近 AI 复盘报告：${esc(kind)}${ctx ? '，' + esc(ctx) : ''}，点击查看完整报告"${attrs}>
+    <div><div class="stat-label ai-stat-label">AI 复盘报告<span class="ai-stat-go">查看 →</span></div>
+      <div class="ai-stat-summary">${esc(summary || '正在复盘，稍后回来看结论…')}</div></div>
+    <div class="stat-sub">${esc(meta)}</div>
+  </div>`;
+}
+
+function openAiReport(target = null) {
+  clearCoachTimers();
+  state.coach.openReport = target || null;
+  if (!target) { state.coach.tab = 'single'; state.coach.reviewId = null; }
+  if (location.hash === '#coach') renderView();
+  else location.hash = 'coach';
+}
+
+function scrollToReport(sel) {
+  setTimeout(() => $(sel)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+}
+
 async function renderOverview() {
   const gameQ = state.game === 'all' ? '' : `&game=${encodeURIComponent(state.game)}`;
-  const ov = await api('/api/overview?_=1' + (state.game === 'all' ? '' : `&game=${encodeURIComponent(state.game)}`));
+  const [ov, latestData] = await Promise.all([
+    api('/api/overview?_=1' + (state.game === 'all' ? '' : `&game=${encodeURIComponent(state.game)}`)),
+    api('/api/ai/latest-report').catch(() => null),
+  ]);
   state.overview = ov;
   formatCountStats(ov);
   const filtered = filteredProjects();
@@ -593,10 +661,10 @@ async function renderOverview() {
     <div class="stat-row">
       <div class="card stat-card"><div><div class="stat-label">今日局数</div><div class="stat-value">${today.rounds}<small>局</small></div></div><div class="stat-sub">本周 ${week.rounds} 局</div></div>
       <div class="card stat-card"><div><div class="stat-label">今日时长</div><div class="stat-value">${esc(fmtDurationCompact(today.duration_ms).replace(' ', ''))}</div></div><div class="stat-sub">累计 ${esc(fmtDurationCompact(totals.duration_ms))}</div></div>
-      <div class="card stat-card"><div><div class="stat-label">今日有效成绩</div><div class="stat-value">${today.scored}<small>局</small></div></div><div class="stat-sub">${today.rounds ? `占今天的 ${Math.round(today.scored / today.rounds * 100)}%` : '等待今天的第一局'}</div></div>
       <div class="card stat-card"><div><div class="stat-label">本周新纪录</div><div class="stat-value good">${week.pbs}<small>次</small></div></div><div class="stat-sub">${esc(shortDate(week.start))} – ${esc(shortDate(week.end))}</div></div>
-      <div class="card stat-card"><div><div class="stat-label">待确认记录</div><div class="stat-value ${totals.pending ? 'warn' : ''}">${totals.pending}<small>局</small></div></div><div class="stat-sub">另 ${totals.incomplete} 局缺分数</div></div>
       <div class="card stat-card"><div><div class="stat-label">累计与项目</div><div class="stat-value">${totals.rounds}<small>局</small></div></div><div class="stat-sub">${totals.projects} 个训练项目</div></div>
+      <div class="card stat-card"><div><div class="stat-label">待确认记录</div><div class="stat-value ${totals.pending ? 'warn' : ''}">${totals.pending}<small>局</small></div></div><div class="stat-sub">另 ${totals.incomplete} 局缺分数</div></div>
+      ${overviewAiCardHtml(latestData)}
     </div>
     <div class="ov-bottom">
       <section class="card card-pad">
@@ -630,6 +698,22 @@ async function renderOverview() {
     el.addEventListener('click', () => openProjectTrend(Number(el.dataset.project)));
     el.addEventListener('keydown', e => { if (e.key === 'Enter') openProjectTrend(Number(el.dataset.project)); });
   });
+  const aiCard = $('#ov-ai-report');
+  if (aiCard) {
+    const open = () => {
+      if (!aiCard.dataset.aiReviewKind) { openAiReport(null); return; }
+      const kind = aiCard.dataset.aiReviewKind;
+      const id = Number(aiCard.dataset.aiReviewId);
+      const roundId = Number(aiCard.dataset.aiRoundId) || null;
+      let target = null;
+      if (kind === 'single') target = { kind: 'single', id, roundId };
+      else if (kind === 'coach') target = { kind: 'coach', id };
+      else target = { kind: 'group', id, groupKind: aiCard.dataset.aiGroupKind || 'auto' };
+      openAiReport(target);
+    };
+    aiCard.addEventListener('click', open);
+    aiCard.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+  }
   setNavCount(totals.pending + totals.incomplete);
 }
 
@@ -1848,10 +1932,11 @@ function reviewStaleLabel(r) {
 }
 
 function coachTabsHtml() {
-  const tab = ['single', 'group', 'coach'].includes(state.coach.tab) ? state.coach.tab : 'single';
+  const tab = ['single', 'group', 'auto', 'coach'].includes(state.coach.tab) ? state.coach.tab : 'single';
   return `<div class="coach-tabs" role="tablist" aria-label="AI 复盘类型">
     <button type="button" role="tab" aria-selected="${tab === 'single'}" class="${tab === 'single' ? 'active' : ''}" data-coach-tab="single">单局复盘</button>
     <button type="button" role="tab" aria-selected="${tab === 'group'}" class="${tab === 'group' ? 'active' : ''}" data-coach-tab="group">对比 / 周期</button>
+    <button type="button" role="tab" aria-selected="${tab === 'auto'}" class="${tab === 'auto' ? 'active' : ''}" data-coach-tab="auto">自动复盘</button>
     ${state.coach.hasGuide ? `<button type="button" role="tab" aria-selected="${tab === 'coach'}" class="${tab === 'coach' ? 'active' : ''}" data-coach-tab="coach">教练对照</button>` : ''}
   </div>`;
 }
@@ -1859,7 +1944,7 @@ function coachTabsHtml() {
 function bindCoachTabs(root = document) {
   $$('[data-coach-tab]', root).forEach(btn => btn.addEventListener('click', () => {
     const next = btn.dataset.coachTab;
-    state.coach.tab = ['group', 'coach'].includes(next) ? next : 'single';
+    state.coach.tab = ['group', 'coach', 'auto'].includes(next) ? next : 'single';
     clearCoachTimers();
     renderCoach();
   }));
@@ -1870,6 +1955,7 @@ function clearCoachTimers() {
   if (state.coach?.groupPollTimer) { clearInterval(state.coach.groupPollTimer); state.coach.groupPollTimer = null; }
   if (state.coach?.coachPollTimer) { clearInterval(state.coach.coachPollTimer); state.coach.coachPollTimer = null; }
   if (state.coach?.refreshTimer) { clearInterval(state.coach.refreshTimer); state.coach.refreshTimer = null; }
+  if (state.coach?.auto?.pollTimer) { clearInterval(state.coach.auto.pollTimer); state.coach.auto.pollTimer = null; }
 }
 
 function coachMoney(n) {
@@ -2160,7 +2246,15 @@ async function refreshCoachReviews() {
   try {
     const data = await api(`/api/ai/reviews?round_id=${rid}&limit=10`);
     state.coach.reviews = data.reviews || [];
-    if (!state.coach.reviews.some(r => r.id === state.coach.reviewId)) state.coach.reviewId = state.coach.reviews[0]?.id || null;
+    // 从总览深链进来的报告可能早于最近 10 份：把目标报告补进列表，保证仍能定位到它。
+    const wanted = Number(state.coach.reviewId) || null;
+    if (wanted && !state.coach.reviews.some(r => Number(r.id) === wanted)) {
+      try {
+        const extra = (await api('/api/ai/reviews/' + wanted)).review;
+        state.coach.reviews.unshift(extra);
+      } catch (e) { /* 目标报告已不存在时退回最近一份 */ }
+    }
+    if (!state.coach.reviews.some(r => Number(r.id) === Number(state.coach.reviewId))) state.coach.reviewId = state.coach.reviews[0]?.id || null;
   } catch (e) {
     toast(e.message, 'error');
     state.coach.reviews = [];
@@ -2320,8 +2414,26 @@ function startCoachAutoRefresh() {
 }
 
 async function renderCoach() {
-  if (state.coach.tab === 'group') { await renderCoachGroup(); return; }
-  if (state.coach.tab === 'coach') { await renderCoachCompare(); return; }
+  // 从总览「AI 复盘报告」卡跳转：先消费目标报告，再决定打开哪个页签/报告。
+  const target = state.coach.openReport;
+  state.coach.openReport = null;
+  const deepLink = Boolean(target);
+  if (target) {
+    if (target.kind === 'single') {
+      state.coach.tab = 'single';
+      state.coach.roundId = Number(target.roundId) || null;
+      state.coach.reviewId = Number(target.id) || null;
+    } else if (target.kind === 'coach') {
+      state.coach.tab = 'coach';
+      state.coach.coachActiveId = Number(target.id) || null;
+    } else {
+      state.coach.tab = 'group';
+      state.coach.groupActiveId = Number(target.id) || null;
+    }
+  }
+  if (state.coach.tab === 'group') { await renderCoachGroup(); if (deepLink) scrollToReport('#group-detail'); return; }
+  if (state.coach.tab === 'coach') { await renderCoachCompare(); if (deepLink) scrollToReport('#coach-compare-report'); return; }
+  if (state.coach.tab === 'auto') { await renderCoachAuto(); return; }
   const wrap = $('#view');
   if (!state.coach.reviews) state.coach.reviews = [];
   try {
@@ -2329,6 +2441,12 @@ async function renderCoach() {
     const [cfg, roundsData] = await Promise.all([api('/api/ai/config'), api('/api/rounds?limit=100')]);
     state.coach.config = cfg;
     state.coach.rounds = roundsData.rounds || [];
+    if (deepLink && state.coach.roundId && !state.coach.rounds.some(r => Number(r.id) === Number(state.coach.roundId))) {
+      try {
+        const extra = await api('/api/rounds/' + state.coach.roundId);
+        if (extra.round) state.coach.rounds.unshift(extra.round);
+      } catch (e) { /* 对局已不存在时使用默认选择 */ }
+    }
     let rid = Number(state.coach.roundId);
     if (!state.coach.rounds.some(r => Number(r.id) === rid)) {
       const firstComplete = state.coach.rounds.find(r => r.status === 'complete' && r.score !== null) || state.coach.rounds[0];
@@ -2338,6 +2456,7 @@ async function renderCoach() {
     renderCoachShell();
     await refreshCoachReviews();
     startCoachAutoRefresh();
+    if (deepLink) scrollToReport('#coach-result');
   } catch (e) {
     wrap.innerHTML = `<div class="empty-state"><strong>AI 复盘页暂时没能打开</strong><span>${esc(e.message)}</span></div>`;
     toast(e.message, 'error');
@@ -2614,6 +2733,12 @@ async function renderCoachCompare() {
     state.coach.coachDays = days;
     let reports = [];
     try { reports = (await api('/api/ai/group-reviews?kind=coach&limit=10')).reviews || []; } catch (e) { /* 列表失败不挡本地事实 */ }
+    if (state.coach.coachActiveId && !reports.some(r => Number(r.id) === Number(state.coach.coachActiveId))) {
+      try {
+        const extra = (await api('/api/ai/group-reviews/' + state.coach.coachActiveId)).review;
+        if (extra && extra.kind === 'coach') reports.unshift(extra);
+      } catch (e) { /* 目标报告不存在时退回最近一份 */ }
+    }
     state.coach.coachReports = reports;
     if (state.coach.coachActiveId && !reports.some(r => Number(r.id) === Number(state.coach.coachActiveId))) state.coach.coachActiveId = null;
     if (!state.coach.coachActiveId) state.coach.coachActiveId = reports[0]?.id || null;
@@ -2676,6 +2801,11 @@ async function renderCoachCompare() {
 /* ------------------------------------------------ 对比 / 周期复盘 */
 
 function groupProjectName(r) {
+  if (r.kind === 'auto') {
+    const a = r.scope?.auto || {};
+    if (a.mode === 'all') return '全部项目';
+    return a.project_name || (r.scope?.rounds || [])[0]?.project_name || '项目';
+  }
   const p = r.scope?.period || {};
   if (p.project_name) return p.project_name;
   if (r.kind === 'period') return p.project_name || '项目';
@@ -2688,6 +2818,10 @@ function groupReviewTitle(r) {
     const c = r.scope?.coach || {};
     const range = c.range_start && c.range_end ? `${c.range_start} 至 ${c.range_end}` : '所选范围';
     return `教练对照 · ${c.guide_title || '训练法'} · ${range}`;
+  }
+  if (r.kind === 'auto') {
+    const n = (r.scope?.rounds || []).length;
+    return `自动复盘 · ${groupProjectName(r)} · ${n} 局${r.used_guide ? ' · 含训练法' : ''}`;
   }
   if (r.kind === 'period') return `${groupProjectName(r)} · ${PERIOD_LABEL[r.period_type] || ''}复盘 · ${r.scope?.period?.label || r.period_start || ''}${r.used_guide ? ' · 含训练法' : ''}`;
   return `手动对比 · ${(r.scope?.rounds || []).length} 局 · ${groupProjectName(r)}${r.used_guide ? ' · 含训练法' : ''}`;
@@ -2707,7 +2841,7 @@ function groupReportBodyHtml(cur) {
     return `<div class="coach-pending"><div class="coach-spinner"></div><div><b>${esc(groupReviewStatus(cur))}…</b><div class="coach-pending-sub">${esc(cur.model)} · 强度 ${esc(COACH_EFFORT_LABEL[cur.reasoning_effort] || cur.reasoning_effort)} · 已用 ${sec} 秒。${esc(sub)}</div></div></div>`;
   }
   if (cur.status === 'failed') {
-    return `<div class="coach-fail"><b>这份对比复盘没有完成</b><div class="coach-fail-msg">${esc(cur.error_message || '请求失败，请稍后重试')}</div><div class="coach-fail-sub">不会自动重试，避免重复扣费。${cur.error_code === 'evidence_too_large' || cur.error_code === 'context_too_large' ? '这次没有向模型发请求。' : ''}可以调整选择后重新生成。</div></div>`;
+    return `<div class="coach-fail"><b>${cur.kind === 'auto' ? '这份自动复盘没有完成' : '这份对比复盘没有完成'}</b><div class="coach-fail-msg">${esc(cur.error_message || '请求失败，请稍后重试')}</div><div class="coach-fail-sub">不会自动重试，避免重复扣费。${cur.error_code === 'evidence_too_large' || cur.error_code === 'context_too_large' ? '这次没有向模型发请求。' : ''}${cur.kind === 'auto' ? '可以点下方重新生成这一批；或等下一轮达到局数后自动触发。' : '可以调整选择后重新生成。'}</div></div>`;
   }
   if (cur.status === 'done' && !cur.result) {
     return `<div class="coach-note">AI 返回了格式不规范的文本，下面原样显示（不渲染 HTML）：</div><pre class="coach-raw">${esc(cur.raw_text || '（空回答）')}</pre>`;
@@ -2736,14 +2870,16 @@ function groupReportBodyHtml(cur) {
 
 function groupReportCardHtml(cur) {
   if (!cur) return '<div class="coach-empty">暂无对比报告。</div>';
+  const regenText = cur.kind === 'auto' ? '重新生成这份自动复盘' : '重新生成这份对比';
   return `<div class="coach-result-head"><div><b>${esc(groupReviewTitle(cur))}</b><div class="card-sub">${esc(fmtDateTime(cur.created_at))} · ${esc(cur.model)} · ${esc(COACH_EFFORT_LABEL[cur.reasoning_effort] || cur.reasoning_effort)} · ${esc(groupReviewStatus(cur))}${cur.used_guide ? ` · 结合训练法：${esc(cur.used_guide.title || '训练法')} v${esc(cur.used_guide.version || '')}` : ''}</div></div><span class="coach-ai-tag">AI 生成</span></div>
     ${groupReportBodyHtml(cur)}
-    ${cur.status === 'done' || cur.status === 'failed' ? '<div class="filters" style="margin-top:10px"><button type="button" class="btn small" id="group-regenerate">重新生成这份对比</button><span class="muted small">会再次请求模型并计费；高峰时会确认。</span></div>' : ''}`;
+    ${cur.status === 'done' || cur.status === 'failed' ? `<div class="filters" style="margin-top:10px"><button type="button" class="btn small" id="group-regenerate">${regenText}</button><span class="muted small">会再次请求模型并计费；高峰时会确认。</span></div>` : ''}`;
 }
 
 function groupAllReports() {
   const w = state.coach.workspace || {};
-  return [...(w.selected_reports || []), ...(w.reports || [])];
+  return [...(w.selected_reports || []), ...(w.auto_reports || []), ...(w.reports || [])]
+    .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')) || (Number(b.id) || 0) - (Number(a.id) || 0));
 }
 
 function currentGroupReport() {
@@ -2858,11 +2994,17 @@ async function renderCoachGroup() {
       catch (e) { optionsError = e.message; }
     }
     const planGame = (state.projects.find(p => Number(p.id) === Number(periodState.projectId)) || {}).game || null;
-    const all = groupAllReports();
+    let all = groupAllReports();
     if (state.coach.groupActiveId && !all.some(r => Number(r.id) === Number(state.coach.groupActiveId))) {
       try {
         const extra = (await api('/api/ai/group-reviews/' + state.coach.groupActiveId)).review;
-        (extra.kind === 'period' ? state.coach.workspace.reports : state.coach.workspace.selected_reports).unshift(extra);
+        if (extra.kind === 'auto') {
+          if (!Array.isArray(state.coach.workspace.auto_reports)) state.coach.workspace.auto_reports = [];
+          state.coach.workspace.auto_reports.unshift(extra);
+        } else {
+          (extra.kind === 'period' ? state.coach.workspace.reports : state.coach.workspace.selected_reports).unshift(extra);
+        }
+        all = groupAllReports();
       } catch (e) { state.coach.groupActiveId = null; }
     }
     const current = currentGroupReport();
@@ -2940,13 +3082,14 @@ function bindGroupRegenerate() {
     const cur = currentGroupReport(); if (!cur) return;
     try {
       let body;
-      if (cur.kind === 'period') body = { kind: 'period', project_id: cur.project_id, period_type: cur.period_type, period_start: cur.period_start };
+      if (cur.kind === 'auto') body = { kind: 'auto', round_ids: (cur.scope?.rounds || []).map(x => x.round_id), auto: cur.scope?.auto || {} };
+      else if (cur.kind === 'period') body = { kind: 'period', project_id: cur.project_id, period_type: cur.period_type, period_start: cur.period_start };
       else body = { kind: 'selected', round_ids: (cur.scope?.rounds || []).map(x => x.round_id) };
       btn.disabled = true; btn.textContent = '正在提交…';
       const review = await startGroupReview(body, 1);
       if (review) { state.coach.groupActiveId = review.id; toast('已提交，DeepSeek 正在重新对比…'); await renderCoachGroup(); }
-      else { btn.disabled = false; btn.textContent = '重新生成这份对比'; }
-    } catch (e) { toast(e.message, 'error'); btn.disabled = false; btn.textContent = '重新生成这份对比'; }
+      else { btn.disabled = false; btn.textContent = cur.kind === 'auto' ? '重新生成这份自动复盘' : '重新生成这份对比'; }
+    } catch (e) { toast(e.message, 'error'); btn.disabled = false; btn.textContent = cur.kind === 'auto' ? '重新生成这份自动复盘' : '重新生成这份对比'; }
   });
 }
 
@@ -2970,7 +3113,7 @@ function scheduleGroupPoll() {
     if (state.view !== 'coach' || state.coach.tab !== 'group') { clearCoachTimers(); return; }
     try {
       const review = (await api('/api/ai/group-reviews/' + id)).review;
-      for (const key of ['reports', 'selected_reports']) {
+      for (const key of ['reports', 'selected_reports', 'auto_reports']) {
         const arr = state.coach.workspace?.[key] || [];
         const i = arr.findIndex(x => Number(x.id) === id);
         if (i >= 0) arr[i] = review;
@@ -3024,6 +3167,331 @@ async function maybeShowPeriodDue() {
       } catch (err) { toast(err.message, 'error'); btn.disabled = false; btn.textContent = '生成所选'; }
     });
   } catch (e) { /* 本地未启动/重启时不影响页面 */ }
+}
+
+/* ---------------------------------------------------------- 自动复盘 */
+
+function autoModeName(mode) { return mode === 'all' ? 'all' : 'project'; }
+
+function autoNumber(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.trunc(n) : fallback;
+}
+
+function autoSignature(data) {
+  const st = data?.status || {};
+  return JSON.stringify({
+    s: data?.settings || {},
+    st: [st.state, st.configured, st.model, st.effort, st.is_peak, st.busy, (st.blockers || []).map(b => b.code)],
+    r: (data?.rules || []).map(r => [r.id, r.scope, r.project_id, r.every_n, r.enabled, r.pending, r.remaining, r.source, r.last_review_id]),
+    g: [data?.guide?.id, data?.guide?.version, (data?.guide_suggestions || []).map(s => [s.project_id, s.every_n])],
+    rep: (data?.reports || []).map(r => [r.id, r.status, r.stale, r.finished_at]),
+  });
+}
+
+function autoStatusHtml(data) {
+  const st = data.status || {}, settings = data.settings || {};
+  if (!settings.enabled) {
+    return `<div class="auto-status auto-status-off"><b>自动复盘未开启</b><span>打开上方的开关后，达到设定局数会按规则自动生成复盘；在此之前不会自动请求模型。</span></div>`;
+  }
+  const blockers = st.blockers || [];
+  if (blockers.length) {
+    const title = st.state === 'peak' ? '高峰时段暂停，等空闲再自动复盘'
+      : st.state === 'busy' ? '正在让路给录制或游戏'
+      : st.state === 'blocked' ? '暂时不能自动复盘' : '等待中';
+    return `<div class="auto-status ${st.state === 'peak' || st.state === 'busy' ? 'auto-status-wait' : 'auto-status-warn'}"><b>${esc(title)}</b><ul>${blockers.map(b => `<li>${esc(b.message)}</li>`).join('')}</ul></div>`;
+  }
+  if (st.state === 'ready') {
+    return `<div class="auto-status auto-status-run"><b>已有规则达到触发条件，正在自动提交…</b><span>提交后到下方「自动复盘记录」查看；报告完成前会显示进行中。</span></div>`;
+  }
+  return `<div class="auto-status auto-status-on"><b>自动复盘运行中</b><span>后台会监听新完成的对局；达到设定局数后自动提交。录制中或游戏在前台时会等离开游戏再执行；关闭 AimLog 时不会触发。</span></div>`;
+}
+
+function autoRuleRowHtml(rule, data) {
+  const mode = autoModeName(data.settings?.mode);
+  const active = rule.scope === mode;
+  const enabled = Boolean(rule.enabled);
+  const pct = Math.max(0, Math.min(100, rule.every_n ? rule.pending / rule.every_n * 100 : 0));
+  const name = rule.scope === 'all'
+    ? '<span class="auto-rule-title">所有项目一起连续训练</span>'
+    : `${gameTag(rule.game)}<span class="auto-rule-title">${esc(rule.project_name || '项目')}</span>`;
+  const badges = [
+    rule.source === 'guide' ? '<span class="tag-muted">来自训练法</span>' : '',
+    active ? '' : '<span class="tag-muted">当前触发方式未启用</span>',
+    enabled ? '' : '<span class="tag-muted">已暂停</span>',
+  ].filter(Boolean).join(' ');
+  const progress = !active
+    ? `已累计 ${rule.pending} 局；切回「${rule.scope === 'all' ? '所有项目一起触发' : '按项目分别触发'}」后继续计数`
+    : rule.pending >= rule.every_n
+      ? `已累计 ${rule.pending} / ${rule.every_n} 局，已达到触发条件`
+      : `已累计 ${rule.pending} / ${rule.every_n} 局，再完成 ${rule.remaining} 局触发`;
+  return `<div class="auto-rule${active ? '' : ' paused'}${enabled ? '' : ' disabled-rule'}" data-auto-rule="${rule.id}">
+    <div class="auto-rule-main">
+      <div class="auto-rule-name">${name} ${badges}</div>
+      <div class="auto-rule-progress" data-auto-rule-progress="${rule.id}">${esc(progress)}</div>
+      <div class="meter auto-meter"><i style="width:${pct.toFixed(1)}%"></i></div>
+    </div>
+    <div class="auto-rule-controls">
+      <label class="auto-n">每 <input type="number" class="input auto-n-input" data-auto-n="${rule.id}" min="2" max="50" step="1" value="${rule.every_n}" inputmode="numeric" aria-label="触发局数"> 局</label>
+      <button type="button" class="btn small" data-auto-rule-save="${rule.id}">保存</button>
+      <label class="switch" title="${enabled ? '暂停这条规则' : '启用这条规则'}"><input type="checkbox" data-auto-rule-toggle="${rule.id}" aria-label="启用这条规则" ${enabled ? 'checked' : ''}><span></span></label>
+      <button type="button" class="btn small ghost" data-auto-rule-delete="${rule.id}">删除</button>
+    </div>
+  </div>`;
+}
+
+function autoProjectSectionHtml(data) {
+  const rules = (data.rules || []).filter(r => r.scope === 'project');
+  const cands = (data.candidates || []).filter(c => !c.rule_id);
+  const rows = rules.length
+    ? rules.map(r => autoRuleRowHtml(r, data)).join('')
+    : '<div class="coach-empty">还没有按项目的自动复盘规则。可以从训练法导入每项局数，或在下面添加一个项目。</div>';
+  const options = cands.map(c => `<option value="${c.project_id}" data-suggest="${c.suggested_every_n || ''}">${esc(c.project_name)} · ${esc(GAME_LABEL[c.game] || c.game)}${c.suggested_every_n ? ` · 训练法每 ${c.suggested_every_n} 局` : ''}</option>`).join('');
+  const firstSuggest = Math.min(50, Math.max(2, Number(cands[0]?.suggested_every_n) || 20));
+  const addForm = cands.length
+    ? `<div class="auto-add-row"><select id="auto-add-project" class="input" aria-label="添加规则的项目">${options}</select><label class="auto-n">每 <input type="number" class="input auto-n-input" id="auto-add-n" min="2" max="50" step="1" value="${firstSuggest}" inputmode="numeric" aria-label="触发局数"> 局</label><button type="button" class="btn small primary" id="auto-add-rule">添加规则</button></div>`
+    : '<div class="auto-add-row muted small">所有项目都已有规则。需要调整局数时直接改上面的数字并保存。</div>';
+  return `<div class="auto-rules">${rows}</div>${addForm}`;
+}
+
+function autoAllSectionHtml(data) {
+  const allRule = (data.rules || []).find(r => r.scope === 'all');
+  if (allRule) return `<div class="auto-rules">${autoRuleRowHtml(allRule, data)}</div>`;
+  return `<div class="auto-rules"><div class="coach-empty">还没有「所有项目一起」的规则。所有项目（含不同项目）合计连续完成 N 局后自动复盘一次；不同项目的分数不会互相比较。</div></div>
+    <div class="auto-add-row"><label class="auto-n">每 <input type="number" class="input auto-n-input" id="auto-all-n" min="2" max="50" step="1" value="30" inputmode="numeric" aria-label="触发局数"> 局</label><button type="button" class="btn small primary" id="auto-all-add">添加规则</button></div>`;
+}
+
+function autoGuideCardHtml(data) {
+  const guide = data.guide;
+  if (!guide) return '';
+  const cfg = data.settings || {};
+  const opts = data.guide_options || [];
+  const suggestions = data.guide_suggestions || [];
+  const picker = opts.length > 1
+    ? `<select class="input guide-select" id="auto-guide-select" aria-label="自动复盘使用的训练法">${opts.map(g => `<option value="${esc(g.id)}" ${g.id === guide.id ? 'selected' : ''}>${esc(g.title || g.id)} · v${esc(g.version || '')}</option>`).join('')}</select>`
+    : `<span class="guide-toggle-name">${esc(guide.title || guide.id)}<span class="guide-toggle-ver">v${esc(guide.version || '')}</span></span>`;
+  const sug = suggestions.length
+    ? `<div class="auto-guide-suggest"><span class="muted small">训练法日常处方建议：</span>${suggestions.map(s => `<span class="tag-muted">${esc(s.task_label || s.project_name)} · 每 ${s.every_n} 局</span>`).join(' ')}</div>`
+    : '<div class="auto-guide-suggest muted small">训练法的日常处方里没有匹配到本机项目的按局数练习。</div>';
+  return `<section class="card card-pad coach-card auto-card">
+    <div class="coach-card-head"><div><h2>结合训练法</h2><div class="card-sub">可以把训练法日常处方里每个项目的局数导入为自动复盘规则；也可以让自动复盘带上训练法包（含教练原话全文）一起分析。教练资料只在本机，发送前请确认下方开关。</div></div></div>
+    <div class="auto-guide-row">
+      ${picker}
+      <label class="guide-toggle"><input type="checkbox" id="auto-use-guide" ${cfg.use_guide ? 'checked' : ''}><span>自动复盘时结合训练法</span></label>
+      <span class="spacer"></span>
+      <button type="button" class="btn small primary" id="auto-import-guide" ${suggestions.length ? '' : 'disabled'}>从训练法导入每项局数</button>
+    </div>
+    ${sug}
+    <div class="guide-toggle-hint">${cfg.use_guide ? '开启时，自动复盘的证据会额外带上本机训练法包（含教练原话全文）；不勾选则只发对局统计。' : '当前不发送训练法包；仅使用对局统计。'}</div>
+  </section>`;
+}
+
+function autoReportsHtml(data) {
+  const reports = data.reports || [];
+  const rows = reports.length ? reports.map(r => `<div class="auto-report-row">
+      <div class="auto-report-main"><b>${esc(groupReviewTitle(r))}</b><div class="card-sub">${esc(fmtDateTime(r.created_at))} · ${esc(groupReviewStatus(r))}${r.stale ? ' · ' + esc(reviewStaleLabel(r)) : ''}${r.status === 'failed' && r.error_message ? ' · ' + esc(String(r.error_message).slice(0, 90)) : ''}</div></div>
+      <button type="button" class="btn small" data-auto-report="${r.id}">查看报告</button>
+    </div>`).join('') : '<div class="coach-empty">还没有自动复盘记录。达到设定局数后，报告会自动出现在这里。</div>';
+  return `<section class="card card-pad coach-card auto-card" id="auto-reports">
+    <div class="coach-card-head"><div><h2>自动复盘记录</h2><div class="card-sub">${reports.length ? '点击「查看报告」打开完整结论；失败的报告可在报告里重新生成（会再次计费）。' : '报告保存生成当时的证据；来源后来变化只提示，不自动重调。'}</div></div><button type="button" class="text-link" id="auto-open-group">在对比 / 周期中查看 →</button></div>
+    <div class="auto-reports">${rows}</div>
+  </section>`;
+}
+
+async function renderCoachAuto(prefetched = null) {
+  const wrap = $('#view');
+  try {
+    const data = prefetched || await api('/api/ai/auto-reviews');
+    state.coach.auto.data = data;
+    state.coach.auto.sig = autoSignature(data);
+    state.coach.hasGuide = Boolean(data.guide) || (data.guide_options || []).length > 0;
+    const st = data.status || {}, settings = data.settings || {};
+    const mode = autoModeName(settings.mode);
+    const otherCount = (data.rules || []).filter(r => r.scope !== mode).length;
+    wrap.innerHTML = coachTabsHtml() + `<div class="coach-wrap auto-wrap">
+      <section class="card card-pad coach-card auto-card">
+        <div class="coach-card-head">
+          <div><h2>自动复盘</h2><div class="card-sub">每完成设定局数，自动把最近这一批<b>分数已确认</b>的对局打包交给 DeepSeek 复盘并生成一份报告。开启后会自动请求模型、按你的 DeepSeek 账户计费，不再逐次确认。只统计状态为「已完成」的对局；录制中或游戏在前台时会等离开游戏再执行，关闭 AimLog 时不会触发。</div></div>
+          <label class="auto-master"><span>${settings.enabled ? '已开启' : '已关闭'}</span><span class="switch"><input type="checkbox" id="auto-master" aria-label="自动复盘开关" ${settings.enabled ? 'checked' : ''}><span></span></span></label>
+        </div>
+        <div class="auto-model-line">当前模型：<b>${esc(st.model || '未配置')}</b>${st.effort ? ` · 推理强度：<b>${esc(COACH_EFFORT_LABEL[st.effort] || st.effort)}</b>` : ''}<span class="muted small">沿用「单局复盘」页当前选择的模型和强度；费用按 DeepSeek 官方峰谷价。</span></div>
+        ${autoStatusHtml(data)}
+        ${!st.configured ? '<div class="note-box" style="margin-top:10px">还没有配置 DeepSeek API Key，自动复盘不会请求模型。<button type="button" class="btn small" id="auto-go-key" style="margin-left:8px">去单局复盘配置</button></div>' : ''}
+        <div class="auto-option-row">
+          <label class="guide-toggle"><input type="checkbox" id="auto-offpeak" ${settings.offpeak_only ? 'checked' : ''}><span>仅在 DeepSeek 空闲时段自动运行（约 5 折）</span></label>
+          <span class="guide-toggle-hint">${st.is_peak ? `现在是${esc(st.period_label || '高峰时段')}；下次切换：${esc(st.next_change_text || '')}。` : `现在是${esc(st.period_label || '空闲时段')}；${esc(st.next_change_text || '')} 起切换。`}关闭后高峰时段也会自动请求（价格约为空闲的 2 倍）。</span>
+        </div>
+      </section>
+      <section class="card card-pad coach-card auto-card">
+        <div class="coach-card-head"><div><h2>触发方式与局数</h2><div class="card-sub">二选一：<b>按项目分别触发</b>（每个项目各自累计），或<b>所有项目一起触发</b>（全部项目合计连续累计）。只统计状态为已完成的每局；切换方式或重新开启后，从当前时刻重新计数，避免历史对局突然补触发。</div></div></div>
+        <div class="auto-mode-row">
+          <div class="seg auto-mode-seg" role="group" aria-label="触发方式">
+            <button type="button" data-auto-mode="project" class="${mode === 'project' ? 'active' : ''}">按项目分别触发</button>
+            <button type="button" data-auto-mode="all" class="${mode === 'all' ? 'active' : ''}">所有项目一起触发</button>
+          </div>
+          <span class="muted small">${mode === 'project' ? '每个项目各自按 N 局计数，可添加多条规则。' : '所有项目合计连续 N 局算一次，只保留一条规则。'}${otherCount ? ` 另一种触发方式保留 ${otherCount} 条规则（暂停中）。` : ''}</span>
+        </div>
+        ${mode === 'project' ? autoProjectSectionHtml(data) : autoAllSectionHtml(data)}
+      </section>
+      ${autoGuideCardHtml(data)}
+      ${autoReportsHtml(data)}
+    </div>`;
+    bindCoachTabs();
+    bindAutoControls(data);
+    scheduleAutoPoll();
+  } catch (e) {
+    wrap.innerHTML = coachTabsHtml() + `<div class="empty-state"><strong>自动复盘页暂时没能打开</strong><span>${esc(e.message)}</span></div>`;
+    bindCoachTabs();
+    toast(e.message, 'error');
+  }
+}
+
+function autoRuleById(data, id) {
+  return (data.rules || []).find(r => Number(r.id) === Number(id));
+}
+
+async function autoPost(path, body, okMsg) {
+  try {
+    const res = await api(path, { method: 'POST', body });
+    if (okMsg) toast(okMsg);
+    return res;
+  } catch (e) {
+    toast(e.message, 'error');
+    return null;
+  }
+}
+
+function bindAutoControls(data) {
+  const settings = data.settings || {};
+  const st = data.status || {};
+  const view = $('#view');
+  $('#auto-go-key')?.addEventListener('click', () => { state.coach.tab = 'single'; renderView(); });
+  $('#auto-master')?.addEventListener('change', async e => {
+    if (e.target.checked) {
+      if (!st.configured) { toast('请先在「单局复盘」页配置 DeepSeek API Key', 'error'); e.target.checked = false; return; }
+      if (!st.model) { toast('模型列表尚未就绪，请先到「单局复盘」页刷新模型列表', 'error'); e.target.checked = false; return; }
+      const mode = autoModeName(settings.mode);
+      if (!(data.rules || []).some(r => r.enabled && r.scope === mode)) { toast('请先添加并启用当前触发方式的规则', 'error'); e.target.checked = false; return; }
+      const eff = COACH_EFFORT_LABEL[st.effort] || st.effort || '默认';
+      const ok = await uiConfirm(`开启后，每达到设定局数，AimLog 会自动把最近这一批对局打包发给 DeepSeek 并生成报告，按你的 DeepSeek 账户计费，不再逐次确认。\n当前模型：${st.model} · 推理强度：${eff}。\n达到局数时若正在录制或游戏在前台，会等离开游戏再执行；高峰时段是否运行由「仅在空闲时段」开关决定。\n\n确定开启自动复盘吗？`, { title: '开启自动复盘？', confirmText: '开启并允许自动计费', cancelText: '再想想' });
+      if (!ok) { e.target.checked = false; return; }
+      const res = await autoPost('/api/ai/auto-reviews/settings', { enabled: true }, '已开启自动复盘，从当前时刻开始计数');
+      if (!res) { e.target.checked = false; return; }
+      await renderCoachAuto(res);
+    } else {
+      const res = await autoPost('/api/ai/auto-reviews/settings', { enabled: false }, '已关闭自动复盘；已有规则和报告保留');
+      if (res) await renderCoachAuto(res);
+    }
+  });
+  $('#auto-offpeak')?.addEventListener('change', async e => {
+    const res = await autoPost('/api/ai/auto-reviews/settings', { offpeak_only: !!e.target.checked }, e.target.checked ? '已设为仅在空闲时段自动运行' : '高峰时段也会自动运行（约为空闲 2 倍价）');
+    if (res) await renderCoachAuto(res);
+  });
+  $('#auto-use-guide')?.addEventListener('change', async e => {
+    const res = await autoPost('/api/ai/auto-reviews/settings', { use_guide: !!e.target.checked }, e.target.checked ? '自动复盘会结合训练法' : '自动复盘不发送训练法包');
+    if (res) await renderCoachAuto(res);
+  });
+  $('#auto-guide-select')?.addEventListener('change', async e => {
+    const res = await autoPost('/api/ai/auto-reviews/settings', { guide_id: e.target.value || '' }, '已切换用于自动复盘的训练法');
+    if (res) await renderCoachAuto(res);
+  });
+  $('#auto-import-guide')?.addEventListener('click', async e => {
+    const btn = e.currentTarget; btn.disabled = true; btn.textContent = '正在导入…';
+    try {
+      const res = await api('/api/ai/auto-reviews/import-guide', { method: 'POST', body: { guide_id: data.guide?.id || '' } });
+      const imported = res.imported || [];
+      const label = imported.map(x => `${x.project_name || x.task_label || '项目'} 每 ${x.every_n} 局`).join('、');
+      toast(imported.length ? `已导入 ${imported.length} 条按项目规则：${label}；已切换为「按项目分别触发」，开启自动复盘后生效` : '没有可导入的规则');
+      await renderCoachAuto(res);
+    } catch (err) { toast(err.message, 'error'); btn.disabled = false; btn.textContent = '从训练法导入每项局数'; }
+  });
+  $$('[data-auto-mode]', view).forEach(btn => btn.addEventListener('click', async () => {
+    const nextMode = autoModeName(btn.dataset.autoMode);
+    if (nextMode === autoModeName(settings.mode)) return;
+    if (settings.enabled) {
+      const ok = await uiConfirm('切换触发方式后，会暂停另一种方式的所有规则，并按当前时刻重新计数；已生成的报告保留。确定切换吗？', { title: '切换触发方式？', confirmText: '切换并重新计数' });
+      if (!ok) return;
+    }
+    const res = await autoPost('/api/ai/auto-reviews/settings', { mode: nextMode }, `已切换为「${nextMode === 'all' ? '所有项目一起触发' : '按项目分别触发'}」，从当前时刻重新计数`);
+    if (res) await renderCoachAuto(res);
+  }));
+  $$('[data-auto-rule-save]', view).forEach(btn => btn.addEventListener('click', async () => {
+    const id = btn.dataset.autoRuleSave;
+    const rule = autoRuleById(data, id); if (!rule) return;
+    const n = autoNumber($(`[data-auto-n="${id}"]`, view)?.value, NaN);
+    if (!Number.isInteger(n) || n < 2 || n > 50) { toast('触发局数需为 2–50 的整数', 'error'); return; }
+    const source = rule.source === 'guide' && n === rule.every_n ? 'guide' : 'manual';
+    const res = await autoPost('/api/ai/auto-reviews/rules', { scope: rule.scope, project_id: rule.project_id, every_n: n, enabled: !!rule.enabled, source }, `已保存：每 ${n} 局触发`);
+    if (res) await renderCoachAuto(res);
+  }));
+  $$('[data-auto-rule-toggle]', view).forEach(cb => cb.addEventListener('change', async () => {
+    const rule = autoRuleById(data, cb.dataset.autoRuleToggle); if (!rule) return;
+    const on = !!cb.checked;
+    const res = await autoPost('/api/ai/auto-reviews/rules', { scope: rule.scope, project_id: rule.project_id, every_n: rule.every_n, enabled: on, source: rule.source === 'guide' ? 'guide' : 'manual' }, on ? '已启用规则，从当前时刻重新计数' : '已暂停这条规则；历史报告保留');
+    if (res) await renderCoachAuto(res);
+  }));
+  $$('[data-auto-rule-delete]', view).forEach(btn => btn.addEventListener('click', async () => {
+    const rule = autoRuleById(data, btn.dataset.autoRuleDelete); if (!rule) return;
+    const name = rule.scope === 'all' ? '所有项目一起' : (rule.project_name || '这个项目');
+    if (!(await uiConfirm(`删除「${name}」的自动复盘规则？删除后不再自动触发；已生成的报告会保留。`, { title: '删除自动复盘规则', confirmText: '删除规则', cancelText: '保留' }))) return;
+    const res = await autoPost('/api/ai/auto-reviews/rules/delete', { id: rule.id }, '已删除规则');
+    if (res) await renderCoachAuto(res);
+  }));
+  const addProjectSel = $('#auto-add-project');
+  const syncSuggest = () => {
+    const opt = addProjectSel?.selectedOptions?.[0];
+    const suggest = Number(opt?.dataset?.suggest || 0);
+    const nInput = $('#auto-add-n');
+    if (suggest && nInput) nInput.value = String(Math.min(50, Math.max(2, suggest)));
+  };
+  addProjectSel?.addEventListener('change', syncSuggest);
+  if (addProjectSel) syncSuggest();
+  $('#auto-add-rule')?.addEventListener('click', async () => {
+    if (!addProjectSel) return;
+    const projectId = Number(addProjectSel.value);
+    const n = autoNumber($('#auto-add-n')?.value, NaN);
+    if (!projectId) { toast('请选择项目', 'error'); return; }
+    if (!Number.isInteger(n) || n < 2 || n > 50) { toast('触发局数需为 2–50 的整数', 'error'); return; }
+    const res = await autoPost('/api/ai/auto-reviews/rules', { scope: 'project', project_id: projectId, every_n: n, enabled: true, source: 'manual' }, `已添加规则：每 ${n} 局自动复盘`);
+    if (res) await renderCoachAuto(res);
+  });
+  $('#auto-all-add')?.addEventListener('click', async () => {
+    const n = autoNumber($('#auto-all-n')?.value, NaN);
+    if (!Number.isInteger(n) || n < 2 || n > 50) { toast('触发局数需为 2–50 的整数', 'error'); return; }
+    const res = await autoPost('/api/ai/auto-reviews/rules', { scope: 'all', project_id: null, every_n: n, enabled: true, source: 'manual' }, `已添加规则：所有项目合计每 ${n} 局自动复盘`);
+    if (res) await renderCoachAuto(res);
+  });
+  $$('[data-auto-report]', view).forEach(btn => btn.addEventListener('click', () => {
+    state.coach.groupActiveId = Number(btn.dataset.autoReport);
+    state.coach.tab = 'group';
+    renderView();
+  }));
+  $('#auto-open-group')?.addEventListener('click', () => { state.coach.tab = 'group'; renderView(); });
+}
+
+function scheduleAutoPoll() {
+  if (state.coach.auto.pollTimer) { clearInterval(state.coach.auto.pollTimer); state.coach.auto.pollTimer = null; }
+  state.coach.auto.pollTimer = setInterval(async () => {
+    if (state.view !== 'coach' || state.coach.tab !== 'auto') {
+      clearInterval(state.coach.auto.pollTimer); state.coach.auto.pollTimer = null; return;
+    }
+    if ($('#modal-root')?.innerHTML.trim()) return;
+    const ae = document.activeElement;
+    if (ae && $('#view')?.contains(ae) && /^(INPUT|SELECT|TEXTAREA)$/.test(ae.tagName)) return;
+    try {
+      const prev = state.coach.auto.data || {};
+      const data = await api('/api/ai/auto-reviews');
+      if (autoSignature(data) !== state.coach.auto.sig) {
+        const before = new Map((prev.reports || []).map(r => [Number(r.id), r.status]));
+        const fresh = (data.reports || []).filter(r => !before.has(Number(r.id)));
+        const doneNow = fresh.filter(r => r.status === 'done');
+        const failedNow = fresh.filter(r => r.status === 'failed');
+        await renderCoachAuto(data);
+        if (doneNow.length) toast('自动复盘已完成，可在下方记录里查看');
+        else if (failedNow.length) toast('有一份自动复盘没有完成，可在报告里重新生成', 'error');
+      }
+    } catch (e) { /* 本地服务短暂重启时不打扰 */ }
+  }, 4000);
 }
 
 /* ---------------------------------------------------------- retention UI */

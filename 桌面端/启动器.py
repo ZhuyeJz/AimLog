@@ -13,7 +13,7 @@ from pathlib import Path
 # When launched from a shortcut, the current directory may be unrelated.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from 瞄准日志 import 分析 as analytics, 开机自启 as autostart, 录制 as capture, 数据库 as db, 桌面 as desktop, 导入 as importer, 路径 as paths, 录像保留 as retention, 服务 as server  # noqa: E402
+from 瞄准日志 import 分析 as analytics, 开机自启 as autostart, 自动复盘 as auto_review, 录制 as capture, 数据库 as db, 桌面 as desktop, 导入 as importer, 路径 as paths, 录像保留 as retention, 服务 as server  # noqa: E402
 
 
 def _setup_logging() -> None:
@@ -56,6 +56,12 @@ def _background(stop_event: threading.Event, port: int) -> None:
                     except Exception:
                         logging.exception("auto import failed")
                 last_scan = now
+            # 自动复盘：正在录制或游戏在前台时传 busy 让它等待；每轮检查，命中规则才请求模型。
+            try:
+                busy = bool(capture.get_manager().state().get("recording")) or capture.foreground_game() is not None
+                auto_review.check_and_queue(conn, busy=busy)
+            except Exception:
+                logging.exception("auto review check failed")
             try:
                 retention.apply(conn)
             except Exception:

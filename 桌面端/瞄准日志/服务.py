@@ -16,9 +16,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 
-from . import 分析 as analytics, 录制 as capture, 数据库 as db, 数据迁移 as datamove, 导入 as importer, 文字识别 as ocr, 路径 as paths, 录像保留 as retention, 时间工具 as timeutil, AI复盘 as ai, 对比复盘 as group_ai, 局内表现 as performance, 训练法 as guides, 动作分析 as action, 教练对照 as coach
+from . import 分析 as analytics, 录制 as capture, 数据库 as db, 数据迁移 as datamove, 导入 as importer, 文字识别 as ocr, 路径 as paths, 录像保留 as retention, 时间工具 as timeutil, AI复盘 as ai, 对比复盘 as group_ai, 局内表现 as performance, 训练法 as guides, 动作分析 as action, 教练对照 as coach, 自动复盘 as auto_review
 
-APP_VERSION = "0.6.5"
+APP_VERSION = "0.6.6"
 DEFAULT_PORT = 52731
 _quit_callback: Callable[[], None] | None = None
 _server_ref: "AimLogHTTPServer | None" = None
@@ -764,6 +764,68 @@ def api_ai_period_skip(conn: sqlite3.Connection, body: dict) -> tuple[int, dict]
         return _ai_error(exc)
 
 
+def _auto_review_busy() -> bool:
+    """正在录制或游戏在前台时，自动复盘等待（检测失败按不忙处理）。"""
+    try:
+        if capture.get_manager().state().get("recording"):
+            return True
+        return capture.foreground_game() is not None
+    except Exception:
+        return False
+
+
+def _auto_review_workspace(conn: sqlite3.Connection) -> dict:
+    return auto_review.workspace(conn, busy=_auto_review_busy())
+
+
+def api_ai_auto_workspace(conn: sqlite3.Connection) -> tuple[int, dict]:
+    return 200, {"ok": True, **_auto_review_workspace(conn)}
+
+
+def api_ai_auto_settings(conn: sqlite3.Connection, body: dict) -> tuple[int, dict]:
+    try:
+        auto_review.save_settings(conn, body)
+        return 200, {"ok": True, **_auto_review_workspace(conn)}
+    except ai.AIError as exc:
+        return _ai_error(exc)
+    except ValueError as exc:
+        return _error(str(exc), 400)
+
+
+def api_ai_auto_rule_save(conn: sqlite3.Connection, body: dict) -> tuple[int, dict]:
+    try:
+        auto_review.save_rule(conn, body)
+        return 200, {"ok": True, **_auto_review_workspace(conn)}
+    except ai.AIError as exc:
+        return _ai_error(exc)
+    except ValueError as exc:
+        return _error(str(exc), 400)
+
+
+def api_ai_auto_rule_delete(conn: sqlite3.Connection, body: dict) -> tuple[int, dict]:
+    try:
+        auto_review.delete_rule(conn, body.get("id") if isinstance(body, dict) else None)
+        return 200, {"ok": True, **_auto_review_workspace(conn)}
+    except ai.AIError as exc:
+        return _ai_error(exc)
+    except ValueError as exc:
+        return _error(str(exc), 400)
+
+
+def api_ai_auto_import_guide(conn: sqlite3.Connection, body: dict) -> tuple[int, dict]:
+    try:
+        data = auto_review.import_guide(conn, body.get("guide_id") if isinstance(body, dict) else None)
+        return 200, {"ok": True, "imported": data.get("imported", []), **_auto_review_workspace(conn)}
+    except ai.AIError as exc:
+        return _ai_error(exc)
+    except ValueError as exc:
+        return _error(str(exc), 400)
+
+
+def api_ai_latest_report(conn: sqlite3.Connection) -> tuple[int, dict]:
+    return 200, {"ok": True, **group_ai.latest_report(conn)}
+
+
 def api_move_data_dir(conn: sqlite3.Connection, body: dict) -> tuple[int, dict]:
     raw = str(body.get("path") or "").strip()
     if not raw:
@@ -1066,6 +1128,10 @@ class Handler(BaseHTTPRequestHandler):
                 status, payload = api_ai_period_workspace(conn)
             elif path == "/api/ai/period-reviews/options":
                 status, payload = api_ai_period_options(conn, q)
+            elif path == "/api/ai/auto-reviews":
+                status, payload = api_ai_auto_workspace(conn)
+            elif path == "/api/ai/latest-report":
+                status, payload = api_ai_latest_report(conn)
             elif path == "/api/capture/state":
                 status, payload = 200, {"ok": True, **capture.get_manager().state()}
             elif path == "/api/capture/status":
@@ -1121,6 +1187,14 @@ class Handler(BaseHTTPRequestHandler):
                 status, payload = api_ai_period_subscription(conn, body)
             elif path == "/api/ai/period-reviews/skip":
                 status, payload = api_ai_period_skip(conn, body)
+            elif path == "/api/ai/auto-reviews/settings":
+                status, payload = api_ai_auto_settings(conn, body)
+            elif path == "/api/ai/auto-reviews/rules":
+                status, payload = api_ai_auto_rule_save(conn, body)
+            elif path == "/api/ai/auto-reviews/rules/delete":
+                status, payload = api_ai_auto_rule_delete(conn, body)
+            elif path == "/api/ai/auto-reviews/import-guide":
+                status, payload = api_ai_auto_import_guide(conn, body)
             elif path == "/api/retention/choose":
                 status, payload = api_retention_choose(conn, body)
             elif path == "/api/retention/options":

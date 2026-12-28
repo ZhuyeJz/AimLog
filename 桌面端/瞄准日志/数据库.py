@@ -7,7 +7,7 @@ from typing import Any
 
 from . import 路径 as paths, 时间工具 as timeutil
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -254,6 +254,21 @@ CREATE TABLE IF NOT EXISTS training_reflections (
 );
 CREATE INDEX IF NOT EXISTS idx_training_reflections_guide_date
   ON training_reflections(guide_id, local_date DESC, id DESC);
+CREATE TABLE IF NOT EXISTS auto_review_rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope TEXT NOT NULL,                -- 'project' | 'all'
+  project_id INTEGER,                 -- all 模式为 NULL
+  every_n INTEGER NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  watermark_round_id INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT 'manual',  -- manual | guide
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_triggered_at TEXT,
+  last_review_id INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_auto_review_rules_scope
+  ON auto_review_rules(scope, COALESCE(project_id, 0));
 """
 
 DEFAULT_SETTINGS = {
@@ -277,6 +292,11 @@ DEFAULT_SETTINGS = {
     "theme": "dark",
     "ai_preferred_model": "",
     "ai_preferred_effort": "",
+    "auto_review_enabled": "0",          # 自动复盘主开关，默认关闭
+    "auto_review_mode": "project",       # project=按项目规则 | all=所有项目合并一条规则
+    "auto_review_offpeak_only": "1",     # 默认只在 DeepSeek 空闲时段（约 5 折）触发
+    "auto_review_use_guide": "1",        # 默认结合本机训练法包
+    "auto_review_guide_id": "",          # 空=取本机第一个训练法包
 }
 
 

@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DESKTOP = ROOT / "桌面端"
-VERSION = "0.6.5"
+VERSION = "0.6.6"
 SLUG = f"瞄准日志-{VERSION}-Windows64位"
 RUNTIME_ZIP = ROOT / "运行时" / "Python3.13.7嵌入式运行时.zip"
 
@@ -91,7 +91,7 @@ def build() -> None:
         "sha256": digest,
         "released_at": time.strftime("%Y-%m-%d"),
         "min_os": "Windows 10 / 11 x64",
-        "notes": "0.6.5：AI 复盘改为“结论先行、数据从简”——单局、对比/周期、教练对照的新报告先给结论和下一步，压缩指标连报与逐日数据；每条结论的“数据依据”和末尾“数据边界”默认折叠，需要核对时再点开；旧报告保留原文并提示旧版可重新生成。保留 0.6.4 的正文可读性优化、0.6.3 的结合本机训练法及此前全部功能。",
+        "notes": "0.6.6：新增自动复盘——按项目分别触发（每个项目自定义每 N 局，可多条）或所有项目合计每 N 局，达到局数后自动把最近一批已完成的对局交给 DeepSeek 复盘；可从本机训练法导入每项局数，默认关闭、开启时确认自动计费，默认高峰等待空闲时段，录制/游戏前台时让路。AI 复盘新增「自动复盘」页签；总览把「今日有效成绩」换成「最近 AI 复盘报告」卡（显示最近一份报告的总体结论，点击直达），并重排六张统计卡。保留 0.6.5 的“结论先行、数据从简”与此前全部功能。",
     }
     (releases / "版本清单.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 

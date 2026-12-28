@@ -20,8 +20,10 @@ from . import AI复盘 as ai, 周期 as periods, 分析 as analytics, 数据库 
 GROUP_PROMPT_VERSION = 2
 GROUP_GUIDE_PROMPT_VERSION = 3
 GROUP_EVIDENCE_VERSION = "aimlog.ai_group_evidence.v1"
-GROUP_KINDS = ("selected", "period", "coach")
+GROUP_KINDS = ("selected", "period", "coach", "auto")
 MAX_SELECTED_ROUNDS = 20
+MAX_AUTO_ROUNDS = 50
+AUTO_TOO_MANY_MESSAGE = f"这一批最多自动复盘 {MAX_AUTO_ROUNDS} 局"
 MAX_EVIDENCE_CHARS = 140_000
 MAX_ANCHORS = 16
 _group_slot = threading.Semaphore(1)
@@ -49,6 +51,7 @@ GROUP_SYSTEM_PROMPT = """你是 AimLog 的瞄准训练复盘教练。只根据 <
 GROUP_USER_INSTRUCTIONS = {
     "selected": "下面是用户在记录列表中主动多选的对局，不是随机样本。请比较同一项目内的表现、共同点和差异；如果混有多个项目，只作分区描述。按“结论先行、数据从简”写：先给判断和下一步，数字只在关键处少量引用，不要复述 evidence 里的统计。只输出 system 约定的 JSON。",
     "period": "下面是某个项目已经结束的一个周期。先用“全量统计/分桶变化”判断状态与波动，再用“极值案例”解释；不要把极值样本当成整体水平分布。按“结论先行、数据从简”写：先用大白话给总体判断，数字只在关键处少量引用，不要按天罗列或复述 evidence 里的统计。只输出 system 约定的 JSON。",
+    "auto": "下面是按用户设定的局数，由 AimLog 自动截取的一段连续训练批次，不是用户主动多选，也不是随机样本。请先给这一批的整体结论（训练状态、稳定还是波动、最值得注意的模式或变化），再给关键发现和接下来 3–5 天的练法，最后用 system 约定的 data_limits 写清数据边界。混有多个项目时，只做同一项目内的比较与跨项目的训练节奏、安排建议，绝不比较不同项目的分数。按“结论先行、数据从简”写：先给判断和下一步，数字只在关键处少量引用，不要复述 evidence 里的统计。只输出 system 约定的 JSON。",
 }
 
 GROUP_GUIDE_ADDENDUM = """【结合教练训练法】
@@ -61,6 +64,7 @@ GROUP_GUIDE_ADDENDUM = """【结合教练训练法】
 GROUP_GUIDE_USER_INSTRUCTIONS = {
     "selected": GROUP_USER_INSTRUCTIONS["selected"] + "\n请同时结合 evidence.training_guide 复盘：说明本组与训练法要求的关系、符合或偏离之处，以及接下来按训练法该怎么练；保持原 JSON 字段。",
     "period": GROUP_USER_INSTRUCTIONS["period"] + "\n请同时结合 evidence.training_guide 复盘：先用全量统计判断趋势，再说明与训练法要求的关系、符合或偏离之处，以及接下来按训练法该怎么练；保持原 JSON 字段。",
+    "auto": GROUP_USER_INSTRUCTIONS["auto"] + "\n请同时结合 evidence.training_guide 复盘：说明这一批与训练法要求的关系、符合或偏离之处，以及接下来按训练法该怎么练；保持原 JSON 字段。",
 }
 
 
@@ -68,7 +72,7 @@ class GroupError(ai.AIError):
     pass
 
 
-def _round_ids(raw: Any) -> list[int]:
+def _round_ids(raw: Any, max_count: int = MAX_SELECTED_ROUNDS, too_many_message: str | None = None) -> list[int]:
     if not isinstance(raw, list):
         raise GroupError("bad_rounds", "请选择要一起复盘的对局")
     out: list[int] = []
@@ -81,8 +85,8 @@ def _round_ids(raw: Any) -> list[int]:
             out.append(rid)
     if not out:
         raise GroupError("bad_rounds", "请至少选择一局")
-    if len(out) > MAX_SELECTED_ROUNDS:
-        raise GroupError("too_many_rounds", f"一次最多对比 {MAX_SELECTED_ROUNDS} 局，请减少选择")
+    if len(out) > max_count:
+        raise GroupError("too_many_rounds", too_many_message or f"一次最多对比 {max_count} 局，请减少选择")
     return out
 
 
@@ -93,7 +97,8 @@ def _scope_key(kind: str, payload: dict[str, Any]) -> str:
         base = f"period:{payload['project_id']}:{payload['period_type']}:{payload['period_start']}"
     else:
         ids = sorted(int(x) for x in payload["round_ids"])
-        base = "selected:" + hashlib.sha256(",".join(map(str, ids)).encode()).hexdigest()[:24]
+        prefix = "auto" if kind == "auto" else "selected"
+        base = prefix + ":" + hashlib.sha256(",".join(map(str, ids)).encode()).hexdigest()[:24]
     gid = str(payload.get("guide_id") or "").strip()
     return base + (f":guide:{gid}" if gid else "")
 
@@ -375,6 +380,130 @@ def _selected_evidence(conn: sqlite3.Connection, ids: list[int], analyze_audio: 
     }
 
 
+def _coerce_int(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    if isinstance(value, str):
+        s = value.strip()
+        if s and (s.isdigit() or (s[0] in "+-" and s[1:].isdigit())):
+            return int(s)
+    return None
+
+
+def _clean_auto_meta(raw: Any) -> dict[str, Any]:
+    """清洗自动复盘元数据；非法值一律回退到安全默认值。"""
+    src = raw if isinstance(raw, dict) else {}
+    mode = str(src.get("mode") or "").strip().lower()
+    if mode not in ("project", "all"):
+        mode = "all"
+    every_n = _coerce_int(src.get("every_n"))
+    if every_n is None or not (1 <= every_n <= MAX_AUTO_ROUNDS):
+        every_n = 0
+    project_id = _coerce_int(src.get("project_id"))
+    if project_id is not None and project_id <= 0:
+        project_id = None
+    rule_id = _coerce_int(src.get("rule_id"))
+    if rule_id is not None and rule_id <= 0:
+        rule_id = None
+    skipped = _coerce_int(src.get("skipped_before"))
+    if skipped is None or skipped < 0:
+        skipped = 0
+    raw_name = src.get("project_name")
+    project_name = str(raw_name).strip()[:120] if isinstance(raw_name, (str, int, float)) and not isinstance(raw_name, bool) else ""
+    return {
+        "mode": mode, "every_n": every_n, "project_id": project_id, "project_name": project_name,
+        "skipped_before": skipped, "rule_id": rule_id,
+    }
+
+
+def _auto_evidence(conn: sqlite3.Connection, auto_meta: Any, ids: list[int], analyze_audio: bool = True) -> dict[str, Any]:
+    """自动复盘证据：按设定局数截取的连续训练批次，按结束时间排序，只含本机统计。"""
+    clean_ids = _round_ids(ids if isinstance(ids, list) else list(ids or []), max_count=MAX_AUTO_ROUNDS,
+                           too_many_message=AUTO_TOO_MANY_MESSAGE)
+    scope = _selected_scope(conn, clean_ids)
+    # 触发按 round id 取最近 N 局；证据按真实结束时间重排，便于模型看状态变化。
+    scope.sort(key=lambda x: (str(x.get("ended_at") or ""), int(x["round_id"])))
+    meta = _clean_auto_meta(auto_meta)
+    scope_ids = [int(x["round_id"]) for x in scope]
+
+    pids = sorted({int(x["project_id"]) for x in scope})
+    game_by_id: dict[int, Any] = {}
+    if pids:
+        marks = ",".join("?" * len(pids))
+        for row in conn.execute(f"SELECT id, game FROM projects WHERE id IN ({marks})", pids).fetchall():
+            game_by_id[int(row["id"])] = row["game"]
+
+    projects: dict[int, dict[str, Any]] = {}
+    for item in scope:
+        pid = int(item["project_id"])
+        entry = projects.get(pid)
+        if entry is None:
+            entry = {"id": pid, "name": item["project_name"], "game": game_by_id.get(pid),
+                     "round_ids": [], "summary": None}
+            projects[pid] = entry
+        entry["round_ids"].append(int(item["round_id"]))
+
+    # 项目内全量统计使用数据库已确认指标（hydrate 后交给 _bucket_summary）。
+    rows = conn.execute(
+        f"SELECT * FROM rounds WHERE id IN ({','.join('?' * len(scope_ids))})", scope_ids
+    ).fetchall()
+    hydrated = analytics.hydrate_rounds(conn, rows, with_extrema=False)
+    by_pid: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for r in hydrated:
+        by_pid[int(r["project_id"])].append(r)
+    for pid, entry in projects.items():
+        entry["summary"] = _bucket_summary(by_pid.get(pid, []))
+
+    profiles: list[dict[str, Any]] = []
+    for item in scope:
+        try:
+            p = _compact_profile(conn, item["round_id"], analyze_audio=analyze_audio)
+            p["project_id"] = item["project_id"]
+            profiles.append(p)
+        except Exception:
+            profiles.append({"round_id": item["round_id"], "project_id": item["project_id"],
+                             "local_date": item["local_date"], "unavailable": "这一局无法整理成证据"})
+
+    dates = sorted({str(x.get("local_date") or "") for x in scope if x.get("local_date")})
+    batch = {
+        "n": len(scope), "active_days": len(dates), "project_count": len(projects),
+        "start": dates[0] if dates else None, "end": dates[-1] if dates else None,
+    }
+    auto_rule = {**meta, "rounds_in_batch": len(scope)}
+    if auto_rule["mode"] == "project" and not auto_rule["project_name"] and len(projects) == 1:
+        auto_rule["project_name"] = next(iter(projects.values()))["name"]
+    skipped = int(auto_rule["skipped_before"])
+
+    limitations = [
+        "这一批是按设定局数自动截取的连续训练批次，不是随机样本，不能代表项目整体水平或长期趋势。",
+        "不同项目的分数不可比较，只能在同一项目内比较；混有多个项目时只看训练节奏与安排。没有查看录像画面、准星或鼠标轨迹，动作原因只能写成推测。",
+        "逐杀与声音统计仅在有对应 CSV/录像时可用，缺失的局只有已确认汇总指标，不会补造。",
+    ]
+    if skipped > 0:
+        limitations.append(f"触发时较早的 {skipped} 局未纳入本次复盘（只复盘最近 {len(scope)} 局）。")
+    if len(scope) < 3:
+        limitations.append(f"这一批只有 {len(scope)} 局，样本很少，不能据此断言趋势。")
+    if batch["active_days"] > 1:
+        limitations.append(f"这一批跨 {batch['active_days']} 个自然日，状态变化可能受日期或时段影响。")
+    if len(projects) > 1:
+        limitations.append("这一批包含多个项目，只做同一项目内的变化分析；跨项目只谈训练安排与节奏，不比较分数高低。")
+
+    return {
+        "schema": GROUP_EVIDENCE_VERSION, "kind": "auto", "generated_at": timeutil.utc_now_iso(),
+        "auto_rule": auto_rule,
+        "scope": {"description": "按用户设定的局数自动截取的连续训练批次，不是随机样本；按对局结束时间排序。", "rounds": scope},
+        "projects": list(projects.values()),
+        "batch": batch,
+        "rounds": profiles,
+        "limitations": limitations,
+        "missing_rounds": [p["round_id"] for p in profiles if p.get("unavailable")],
+    }
+
+
 def _fingerprint(conn: sqlite3.Connection, kind: str, row: dict[str, Any]) -> str:
     if kind == "coach":
         return coach.fingerprint(conn, row)
@@ -515,6 +644,18 @@ def create_group_review(conn: sqlite3.Connection, body: dict[str, Any], *, start
             scope_obj["guide"] = guide_meta
         scope_json = json.dumps(scope_obj, ensure_ascii=False)
         pid = pt = ps = pe = None
+    elif kind == "auto":
+        ids = _round_ids(body.get("round_ids"), max_count=MAX_AUTO_ROUNDS, too_many_message=AUTO_TOO_MANY_MESSAGE)
+        scope = _selected_scope(conn, ids)
+        auto_meta = _clean_auto_meta(body.get("auto"))
+        meta = {"round_ids": ids, **guide_key}
+        scope_key = _scope_key(kind, meta)
+        # auto 元数据只作证据/展示；手动“重新生成”也走这里，不要求 auto_review_rules 里还有对应规则。
+        scope_obj = {"rounds": scope, "auto": auto_meta}
+        if guide_meta:
+            scope_obj["guide"] = guide_meta
+        scope_json = json.dumps(scope_obj, ensure_ascii=False)
+        pid = pt = ps = pe = None
     elif kind == "period":
         meta = _period_payload(conn, body.get("project_id"), body.get("period_type"), body.get("period_start"))
         if not _confirmed_rows(conn, meta["project_id"], meta["period_start"], meta["period_end"]):
@@ -590,6 +731,14 @@ def run_group_review(review_id: int) -> None:
             elif row["kind"] == "period":
                 scope = row_scope.get("period") or {}
                 evidence = _period_evidence(conn, scope, analyze_audio=True)
+                if row_guide:
+                    ai.attach_guide(evidence, row_guide.get("id"))
+                messages = _messages(evidence)
+                validate_fn = validate_group_result
+            elif row["kind"] == "auto":
+                scope = row_scope.get("auto") or {}
+                ids = [int(x["round_id"]) for x in (row_scope.get("rounds") or [])]
+                evidence = _auto_evidence(conn, scope, ids, analyze_audio=True)
                 if row_guide:
                     ai.attach_guide(evidence, row_guide.get("id"))
                 messages = _messages(evidence)
@@ -861,4 +1010,187 @@ def period_workspace(conn: sqlite3.Connection, limit: int = 12) -> dict[str, Any
         "due": due_period_reviews(conn),
         "reports": list_group_reviews(conn, kind="period", limit=limit),
         "selected_reports": list_group_reviews(conn, kind="selected", limit=limit),
+        "auto_reports": list_group_reviews(conn, kind="auto", limit=limit),
     }
+
+
+# ------------------------------------------------------------------ 最近 AI 报告
+# 总览页「最近 AI 复盘报告」需要跨单局/对比/周期/自动/教练统一取最近一份已完成且
+# 有摘要的报告，以及最近一份仍在进行中的任务。
+
+_REPORT_SOURCE_RANK = {"group": 0, "single": 1}
+
+
+def _report_instant(value: Any) -> float:
+    dt = timeutil.parse_iso(str(value)) if value else None
+    return dt.timestamp() if dt is not None else float("-inf")
+
+
+def _dedupe_project_names(rounds: Any) -> list[str]:
+    names: list[str] = []
+    if not isinstance(rounds, list):
+        return names
+    for item in rounds:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("project_name") or "").strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _period_report_round_count(conn: sqlite3.Connection, scope: Any) -> int | None:
+    period = scope.get("period") if isinstance(scope, dict) else None
+    if not isinstance(period, dict):
+        return None
+    try:
+        pid = int(period.get("project_id"))
+    except (TypeError, ValueError):
+        return None
+    start, end = str(period.get("period_start") or ""), str(period.get("period_end") or "")
+    if not start or not end:
+        return None
+    try:
+        row = conn.execute(
+            """SELECT COUNT(*) AS n FROM rounds
+               WHERE project_id = ? AND local_date >= ? AND local_date <= ?
+                 AND score_state = 'confirmed' AND score IS NOT NULL""",
+            (pid, start, end),
+        ).fetchone()
+        return int(row["n"] or 0) if row else 0
+    except sqlite3.Error:
+        return None
+
+
+def _latest_item(conn: sqlite3.Connection, source: str, d: dict[str, Any], project_name: str | None,
+                 status: str) -> dict[str, Any]:
+    """把单局/对比报告规范化为总览卡片使用的结构。"""
+    result = d.get("result") if isinstance(d.get("result"), dict) else None
+    summary = result.get("summary") if result else None
+    scope = d.get("scope") if isinstance(d.get("scope"), dict) else {}
+    kind = "single" if source == "single" else str(d.get("kind") or "")
+    round_count: int | None = 1 if source == "single" else None
+    mode: str | None = None
+    pname: str | None = project_name if source == "single" else None
+    if source == "group":
+        if kind == "period":
+            period = scope.get("period") if isinstance(scope.get("period"), dict) else {}
+            pname = period.get("project_name") or None
+            round_count = _period_report_round_count(conn, scope)
+        elif kind == "selected":
+            names = _dedupe_project_names(scope.get("rounds"))
+            pname = "、".join(names) if names else None
+            round_count = len(scope.get("rounds") or []) if isinstance(scope.get("rounds"), list) else 0
+        elif kind == "auto":
+            auto_meta = scope.get("auto") if isinstance(scope.get("auto"), dict) else {}
+            mode = auto_meta.get("mode") if auto_meta.get("mode") in ("project", "all") else "all"
+            if mode == "all":
+                pname = "全部项目"
+            else:
+                pname = str(auto_meta.get("project_name") or "").strip() or None
+                if pname is None:
+                    names = _dedupe_project_names(scope.get("rounds"))
+                    pname = "、".join(names) if names else None
+            round_count = len(scope.get("rounds") or []) if isinstance(scope.get("rounds"), list) else 0
+        elif kind == "coach":
+            coach_meta = scope.get("coach") if isinstance(scope.get("coach"), dict) else {}
+            pname = coach_meta.get("guide_title") or None
+            round_count = None
+    if status == "done":
+        stale = bool(d.get("stale"))
+        stale_reasons = [str(x) for x in (d.get("stale_reasons") or [])]
+        out_summary = summary if isinstance(summary, str) else None
+    else:
+        stale, stale_reasons, out_summary = False, [], None
+    used_guide = d.get("used_guide") if isinstance(d.get("used_guide"), dict) else None
+    if used_guide is not None:
+        used_guide = {"id": used_guide.get("id"), "title": used_guide.get("title"), "version": used_guide.get("version")}
+    return {
+        "kind": kind, "id": d.get("id"), "round_id": d.get("round_id") if source == "single" else None,
+        "status": status, "summary": out_summary,
+        "created_at": d.get("created_at"), "finished_at": d.get("finished_at"),
+        "model": d.get("model"), "reasoning_effort": d.get("reasoning_effort"),
+        "stale": stale, "stale_reasons": stale_reasons,
+        "project_name": pname, "round_count": round_count,
+        "mode": mode, "used_guide": used_guide,
+    }
+
+
+def _latest_single_row(conn: sqlite3.Connection, review_id: int) -> Any:
+    return conn.execute(
+        """SELECT a.*, r.updated_at AS current_round_updated_at, p.name AS current_project_name
+           FROM ai_reviews a LEFT JOIN rounds r ON r.id = a.round_id
+           LEFT JOIN projects p ON p.id = r.project_id WHERE a.id = ?""",
+        (int(review_id),),
+    ).fetchone()
+
+
+def latest_report(conn: sqlite3.Connection) -> dict[str, Any]:
+    """最近一份已完成且有摘要的报告，以及最近一份进行中的任务（跨单局/对比各类型）。"""
+    marks = ",".join("?" * len(GROUP_KINDS))
+    done_single = conn.execute(
+        "SELECT id, COALESCE(finished_at, created_at) AS sort_time FROM ai_reviews WHERE status = 'done'"
+    ).fetchall()
+    done_group = conn.execute(
+        f"SELECT id, COALESCE(finished_at, created_at) AS sort_time FROM ai_group_reviews "
+        f"WHERE status = 'done' AND kind IN ({marks})", GROUP_KINDS,
+    ).fetchall()
+    candidates: list[tuple[float, int, int, str, int]] = []
+    for row in done_single:
+        candidates.append((_report_instant(row["sort_time"]), int(row["id"]), _REPORT_SOURCE_RANK["single"], "single", int(row["id"])))
+    for row in done_group:
+        candidates.append((_report_instant(row["sort_time"]), int(row["id"]), _REPORT_SOURCE_RANK["group"], "group", int(row["id"])))
+    candidates.sort(reverse=True)
+    latest: dict[str, Any] | None = None
+    for _instant, _rid, _rank, source, review_id in candidates:
+        if source == "single":
+            row = _latest_single_row(conn, review_id)
+            if not row:
+                continue
+            d = ai._review_dict(row)
+            project_name = row["current_project_name"]
+        else:
+            row = _row_for_run(conn, review_id)
+            if not row or row["kind"] not in GROUP_KINDS:
+                continue
+            d = group_review_dict(conn, row)
+            project_name = None
+        result = d.get("result")
+        summary = result.get("summary") if isinstance(result, dict) else None
+        if not isinstance(summary, str) or not summary.strip():
+            continue
+        latest = _latest_item(conn, source, d, project_name, "done")
+        break
+
+    active_single = conn.execute(
+        "SELECT id, created_at FROM ai_reviews WHERE status IN ('queued','running')"
+    ).fetchall()
+    active_group = conn.execute(
+        f"SELECT id, created_at FROM ai_group_reviews WHERE status IN ('queued','preparing','running') AND kind IN ({marks})",
+        GROUP_KINDS,
+    ).fetchall()
+    active_candidates: list[tuple[float, int, int, str, int]] = []
+    for row in active_single:
+        active_candidates.append((_report_instant(row["created_at"]), int(row["id"]), _REPORT_SOURCE_RANK["single"], "single", int(row["id"])))
+    for row in active_group:
+        active_candidates.append((_report_instant(row["created_at"]), int(row["id"]), _REPORT_SOURCE_RANK["group"], "group", int(row["id"])))
+    active_candidates.sort(reverse=True)
+    active: dict[str, Any] | None = None
+    for _instant, _rid, _rank, source, review_id in active_candidates:
+        if source == "single":
+            row = _latest_single_row(conn, review_id)
+            if not row or row["status"] not in ("queued", "running"):
+                continue
+            d = ai._review_dict(row)
+            project_name = row["current_project_name"]
+            status = row["status"]
+        else:
+            row = _row_for_run(conn, review_id)
+            if not row or row["kind"] not in GROUP_KINDS or row["status"] not in ("queued", "preparing", "running"):
+                continue
+            d = group_review_dict(conn, row)
+            project_name = None
+            status = row["status"]
+        active = _latest_item(conn, source, d, project_name, status)
+        break
+    return {"latest": latest, "active": active}
