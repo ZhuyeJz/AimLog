@@ -12,6 +12,35 @@ from . import 数据库 as db, 导入 as importer, 时间工具 as timeutil
 GAME_LABELS = {"aimlabs": "Aimlabs", "kovaaks": "KovaaK's"}
 PERIOD_LABELS = {"day": "日", "week": "周", "month": "月", "year": "年"}
 
+# 目标类型 → 统计周期。旧的 project_score / project_metric 继续保留“历史最佳/最高”的语义，
+# 但展示在「本周目标」模块中；带 daily_ 前缀的是日目标，按自然日统计。
+GOAL_PERIOD = {
+    "weekly_count": "week",
+    "weekly_minutes": "week",
+    "project_score": "week",
+    "weekly_avg_score": "week",
+    "project_metric": "week",
+    "daily_count": "day",
+    "daily_minutes": "day",
+    "daily_score": "day",
+    "daily_avg_score": "day",
+    "daily_metric": "day",
+}
+GOAL_KINDS = tuple(GOAL_PERIOD)
+GOAL_PROJECT_KINDS = {"project_score", "weekly_avg_score", "project_metric", "daily_score", "daily_avg_score", "daily_metric"}
+GOAL_DEFAULT_TITLES = {
+    "weekly_count": "本周训练局数",
+    "weekly_minutes": "本周训练分钟",
+    "project_score": "项目最高分",
+    "weekly_avg_score": "本周项目平均分",
+    "project_metric": "项目指标",
+    "daily_count": "今日训练局数",
+    "daily_minutes": "今日训练分钟",
+    "daily_score": "今日项目最高分",
+    "daily_avg_score": "今日项目平均分",
+    "daily_metric": "今日项目指标",
+}
+
 
 def _json(raw: str | None, fallback: Any) -> Any:
     try:
@@ -577,7 +606,17 @@ def sessions(conn: sqlite3.Connection, game: str | None = None, idle_minutes: in
     return list(reversed(out[-limit:]))
 
 
-def goals_with_progress(conn: sqlite3.Connection, today: date | None = None) -> list[dict]:
+def _goal_confirmed_values(rounds: list[dict], key: str) -> list[float]:
+    """取已确认指标值；待确认/缺分数不入目标统计，0 分仍有效。"""
+    vals: list[float] = []
+    for rr in rounds:
+        m = rr.get("metrics", {}).get(key)
+        if m and m.get("state") == "confirmed" and m.get("value") is not None:
+            vals.append(float(m["value"]))
+    return vals
+
+
+def goals_with_progress(conn: sqlite3.Connection, today: date | None = None, game: str | None = None) -> list[dict]:
     today = today or timeutil.now_local().date()
     week_s, week_e = timeutil.week_bounds(today)
     rows = conn.execute(
@@ -586,33 +625,80 @@ def goals_with_progress(conn: sqlite3.Connection, today: date | None = None) -> 
     out = []
     for r in rows:
         d = dict(r)
+        # 目标跟随页面当前的游戏筛选：项目目标只在所属游戏查看；全部项目目标按该游戏统计。
+        if game and d.get("project_id") and d.get("game") != game:
+            continue
         kind = d["kind"]
+        period = GOAL_PERIOD.get(kind) or d.get("period") or "week"
+        is_day = period == "day"
+        d["period"] = period
+        d["kind_label"] = GOAL_DEFAULT_TITLES.get(kind, kind)
+        d["period_label"] = "今日" if is_day else "本周"
+        d["period_start"] = (today if is_day else week_s).isoformat()
+        d["period_end"] = (today if is_day else week_e).isoformat()
+        d["direction"] = "higher"
+        row_metric_key = d.get("metric_key") or "score"
+        d["metric_key"] = "score"
+        d["metric_label"] = metric_meta("score")["label"]
+        d["sample"] = None
+        d["scope"] = "period"
         current: float | None = None
-        if kind == "weekly_count":
-            cur = query_rounds(conn, project_id=d["project_id"], since=week_s.isoformat(), until=week_e.isoformat())
+        start = d["period_start"]
+        end = d["period_end"]
+
+        if kind in ("weekly_count", "daily_count"):
+            cur = query_rounds(conn, game=game, project_id=d["project_id"], since=start, until=end)
             current = float(len(cur))
             d["unit"] = "局"
-        elif kind == "weekly_minutes":
-            cur = query_rounds(conn, project_id=d["project_id"], since=week_s.isoformat(), until=week_e.isoformat())
+            d["sample"] = len(cur)
+        elif kind in ("weekly_minutes", "daily_minutes"):
+            cur = query_rounds(conn, game=game, project_id=d["project_id"], since=start, until=end)
             current = round(sum((x.get("duration_ms") or 0) for x in cur) / 60000.0, 1)
             d["unit"] = "分钟"
-        elif kind in ("project_score", "project_metric"):
-            key = "score" if kind == "project_score" else (d.get("metric_key") or "score")
-            vals = []
-            if d["project_id"]:
-                for rr in query_rounds(conn, project_id=d["project_id"]):
-                    m = rr["metrics"].get(key)
-                    if m and m["state"] == "confirmed" and m["value"] is not None:
-                        vals.append(float(m["value"]))
-            d["unit"] = metric_meta(key)["unit"]
+            d["sample"] = len(cur)
+        elif kind in ("project_score", "weekly_avg_score", "daily_score", "daily_avg_score",
+                      "project_metric", "daily_metric"):
+            # 旧 project_* 目标是“历史最高/最佳分”（不按周截断）；新平均分和日目标按周期统计。
+            legacy_all_time = kind in ("project_score", "project_metric")
+            if kind in ("project_score", "daily_score"):
+                key = "score"
+            elif kind in ("weekly_avg_score", "daily_avg_score"):
+                key = "score"
+            else:
+                key = row_metric_key
+            meta = metric_meta(key)
+            d["metric_key"] = key
+            d["metric_label"] = meta["label"]
+            d["direction"] = meta["direction"]
+            d["unit"] = meta["unit"]
+            d["scope"] = "all" if legacy_all_time else "period"
+            rounds = query_rounds(conn, game=game, project_id=d["project_id"])
+            if not legacy_all_time:
+                rounds = [rr for rr in rounds if start <= (rr.get("local_date") or "") <= end]
+            vals = _goal_confirmed_values(rounds, key)
+            d["sample"] = len(vals)
             if vals:
-                direction = metric_meta(key)["direction"]
-                current = min(vals) if direction == "lower" else max(vals)
+                if kind in ("weekly_avg_score", "daily_avg_score"):
+                    current = sum(vals) / len(vals)
+                    d["direction"] = "higher"
+                elif meta["direction"] == "lower":
+                    current = min(vals)
+                else:
+                    current = max(vals)
+
         d["current"] = current
         target = float(d["target"]) if d["target"] is not None else None
         d["target"] = target
-        d["progress"] = max(0.0, min(100.0, (current / target * 100.0) if (current is not None and target) else 0.0))
-        d["done"] = bool(current is not None and target is not None and current >= target)
+        if current is not None and target:
+            if d["direction"] == "lower":
+                d["done"] = current <= target
+                d["progress"] = 100.0 if current <= 0 else max(0.0, min(100.0, target / current * 100.0))
+            else:
+                d["done"] = current >= target
+                d["progress"] = max(0.0, min(100.0, current / target * 100.0))
+        else:
+            d["progress"] = 0.0
+            d["done"] = False
         out.append(d)
     return out
 

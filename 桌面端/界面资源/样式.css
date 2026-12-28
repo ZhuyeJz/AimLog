@@ -457,6 +457,7 @@ input.input::placeholder, textarea.input::placeholder { color: var(--faint); }
 .goal-card { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; border-top: 1px solid var(--row-border); }
 .goal-card:first-child { border-top: 0; padding-top: 0; }
 .goal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.goal-head > div:first-child { min-width: 0; }
 .goal-title { font-size: 12.5px; font-weight: 500; }
 .goal-meta { color: var(--faint); font-size: 10.5px; }
 .goal-progress-label { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 11px; }
@@ -464,7 +465,45 @@ input.input::placeholder, textarea.input::placeholder { color: var(--faint); }
 .progress { height: 5px; border-radius: 999px; overflow: hidden; background: var(--track); }
 .progress > i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
 .progress.good > i { background: var(--good); }
-.goal-actions { margin-left: auto; }
+.goal-actions { margin-left: auto; flex: 0 0 auto; white-space: nowrap; }
+.goal-done-tag { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 9.5px; line-height: 16px; color: var(--good); background: var(--good-bg); border: 1px solid color-mix(in srgb, var(--good) 30%, transparent); font-weight: 500; vertical-align: 1px; }
+
+/* 训练主页：本周目标 / 今日目标都是小模块，点击后弹出浮层查看和添加 */
+.goal-dock { display: flex; flex-direction: column; gap: 14px; min-width: 0; align-self: start; }
+.goal-mini { position: relative; min-width: 0; padding: 14px 16px 13px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); color: var(--text); cursor: pointer; transition: border-color .15s ease, transform .15s ease, box-shadow .15s ease; }
+.goal-mini:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); transform: translateY(-1px); box-shadow: 0 8px 24px rgba(0, 0, 0, .16); }
+.goal-mini:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.goal-mini-week { background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 5%, var(--card)) 0%, var(--card) 56%, var(--card-2) 100%); }
+.goal-mini-day { padding: 12px 15px; background: linear-gradient(135deg, color-mix(in srgb, var(--blue) 5%, var(--card)) 0%, var(--card) 58%, var(--card-2) 100%); }
+.goal-mini-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.goal-mini h2 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -.1px; }
+.goal-mini-day h2 { font-size: 13.5px; }
+.goal-mini-date { color: var(--muted); font-size: 10.5px; margin-top: 3px; }
+.goal-mini-open { color: var(--muted); font-size: 10.5px; flex: none; white-space: nowrap; padding-top: 2px; }
+.goal-mini:hover .goal-mini-open { color: var(--accent); }
+.goal-mini-empty { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--row-border); color: var(--muted); font-size: 11.5px; }
+.goal-mini-empty span { color: var(--faint); }
+.goal-mini-focus { margin-top: 11px; padding-top: 10px; border-top: 1px solid var(--row-border); display: flex; flex-direction: column; gap: 6px; }
+.goal-mini-day .goal-mini-focus { margin-top: 9px; padding-top: 8px; }
+.goal-mini-focus-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 11.5px; }
+.goal-mini-focus-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--body); }
+.goal-mini-focus-head b { font-family: "Chakra Petch", "Microsoft YaHei UI", sans-serif; font-size: 11.5px; color: var(--text); }
+.goal-mini-focus-meta { color: var(--muted); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.goal-modal { animation: goal-modal-in .17s ease-out; }
+.goal-modal .modal-body { padding-top: 15px; }
+.goal-modal-list { display: flex; flex-direction: column; }
+.goal-modal-empty { margin-bottom: 0; }
+.goal-modal-divider { height: 1px; background: var(--row-border); margin: 15px 0 14px; }
+.goal-form-title { font-size: 13px; font-weight: 600; margin-bottom: 11px; color: var(--text); }
+.goal-form-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(118px, .75fr); gap: 10px 12px; align-items: start; }
+.goal-form-grid .field { min-width: 0; }
+.goal-form-grid select.input, .goal-form-grid input.input { width: 100%; min-height: 34px; font-size: 12px; }
+.goal-target-wrap { position: relative; }
+.goal-target-wrap .input { padding-right: 44px; }
+.goal-unit { position: absolute; right: 11px; top: 50%; transform: translateY(-50%); color: var(--faint); font-size: 11px; pointer-events: none; }
+.goal-form-hint { margin-top: 10px; color: var(--body-label); font-size: 12px; line-height: 1.75; }
+.goal-form-actions { display: flex; justify-content: flex-end; margin-top: 13px; }
+@keyframes goal-modal-in { from { opacity: 0; transform: translateY(10px) scale(.98); } to { opacity: 1; transform: none; } }
 .inline-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-top: 14px; padding-top: 13px; border-top: 1px solid var(--row-border); }
 .inline-form .field { min-width: 120px; gap: 4px; }
 .inline-form .input { min-height: 31px; font-size: 11.5px; }
@@ -1185,4 +1224,14 @@ input.input::placeholder, textarea.input::placeholder { color: var(--faint); }
   .auto-meter { max-width: none; }
   .auto-guide-row .spacer { display: none; }
   .auto-card .coach-card-head { flex-wrap: wrap; }
+}
+
+/* 训练目标小模块：窄屏并排，手机竖屏再纵向排；弹出面板在手机上衣单列。 */
+@media (max-width: 980px) {
+  .goal-dock { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .goal-dock { grid-template-columns: minmax(0, 1fr); }
+  .goal-form-grid { grid-template-columns: minmax(0, 1fr); }
+  .goal-mini-focus-meta { white-space: normal; }
 }

@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DESKTOP = ROOT / "桌面端"
-VERSION = "0.6.7"
+VERSION = "0.6.8"
 SLUG = f"瞄准日志-{VERSION}-Windows64位"
 RUNTIME_ZIP = ROOT / "运行时" / "Python3.13.7嵌入式运行时.zip"
 
@@ -91,7 +91,7 @@ def build() -> None:
         "sha256": digest,
         "released_at": time.strftime("%Y-%m-%d"),
         "min_os": "Windows 10 / 11 x64",
-        "notes": "0.6.7：修复最低极值标签颜色——「最低」「最低分录像」以及日/周/月最低极值不再使用绿色，统一改为红色系；最高分/日周月最高、历史突破与每日最佳仍保持绿色；周期标签明确区分「日/周/月最高」与「日/周/月最低」。覆盖记录列表、对局详情与总览最近对局；保留 0.6.6 的自动复盘与最近 AI 复盘报告卡及此前全部功能。",
+        "notes": "0.6.8：训练目标升级——本周目标与今日目标都收成训练主页上的小模块，点击后在浮层里查看进度、添加或删除目标；新增项目平均分目标（按所选项目本周/今天已确认分数求平均，不是最高分或单局分数）；新增日目标（今日局数/分钟、项目今日最高分、今日平均分、今日指标，跨天自动重新开始）；目标进度跟随当前游戏筛选。保留 0.6.7 的最低极值标签配色、0.6.6 的自动复盘与最近 AI 复盘报告卡及此前全部功能。",
     }
     (releases / "版本清单.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 

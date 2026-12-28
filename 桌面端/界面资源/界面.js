@@ -22,7 +22,8 @@ const state = {
   records: { status: 'all', projectId: '', q: '', tag: '', favorite: false, selected: [], current: [] },
   trend: { projectId: null, metric: 'score', range: '90d' },
   summary: { period: 'week', anchor: null, game: 'all' },
-  training: { draftPlanItems: [], anchor: null, guideId: null, editingReflection: null, guideData: null },
+  training: { draftPlanItems: [], anchor: null, guideId: null, editingReflection: null, guideData: null,
+    goals: [], goalCtx: null, goalModalPeriod: null, goalDialogSeq: 0 },
   retentionDraft: null,
   _summaryAnchor: null,
   coach: { roundId: null, reviewId: null, reviews: [], config: null, rounds: [], pollTimer: null, refreshTimer: null, busy: false,
@@ -327,6 +328,14 @@ function bindStatic() {
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') closeModal();
   });
+  const refreshTrainingOnDayChange = () => {
+    if (document.hidden || state.view !== 'training' || !state.training.goalCtx) return;
+    if (state.training.goalCtx.today === localToday() || document.querySelector('#goal-modal')) return;
+    renderTraining();
+  };
+  window.addEventListener('focus', refreshTrainingOnDayChange);
+  document.addEventListener('visibilitychange', refreshTrainingOnDayChange);
+  setInterval(refreshTrainingOnDayChange, 60000);
 }
 
 async function scanNow() {
@@ -1039,13 +1048,315 @@ function buildHeatmap(days) {
   while (cells.length % 7 !== 0) cells.push('<div class="heat-cell" style="opacity:0"></div>');
   return `<div class="heatmap" role="img" aria-label="近半年每日训练热力图">${cells.join('')}</div>`;
 }
-function goalKindLabel(k) {
-  return { weekly_count: '每周训练局数', weekly_minutes: '每周训练分钟', project_score: '项目目标分数', project_metric: '项目指标目标' }[k] || k;
+const GOAL_KIND_OPTIONS = {
+  week: [
+    ['weekly_count', '每周局数'],
+    ['weekly_minutes', '每周分钟'],
+    ['weekly_avg_score', '项目平均分'],
+    ['project_score', '项目最高分'],
+    ['project_metric', '项目指标'],
+  ],
+  day: [
+    ['daily_count', '今日局数'],
+    ['daily_minutes', '今日分钟'],
+    ['daily_avg_score', '项目平均分'],
+    ['daily_score', '项目最高分'],
+    ['daily_metric', '项目指标'],
+  ],
+};
+const GOAL_KIND_LABEL = Object.fromEntries(Object.values(GOAL_KIND_OPTIONS).flat());
+const GOAL_METRIC_OPTIONS = [['score', '分数'], ['accuracy', '准确率'], ['kills', '击杀'], ['avg_kill_time', '平均击杀时间']];
+const GOAL_METRIC_META = {
+  score: { label: '分数', unit: '分', direction: 'higher' },
+  accuracy: { label: '准确率', unit: '%', direction: 'higher' },
+  kills: { label: '击杀', unit: '', direction: 'higher' },
+  avg_kill_time: { label: '平均击杀时间', unit: '秒', direction: 'lower' },
+};
+const GOAL_PROJECT_KINDS = new Set(['project_score', 'weekly_avg_score', 'project_metric', 'daily_score', 'daily_avg_score', 'daily_metric']);
+const GOAL_METRIC_KINDS = new Set(['project_metric', 'daily_metric']);
+const GOAL_AVG_KINDS = new Set(['weekly_avg_score', 'daily_avg_score']);
+const GOAL_SCORE_KINDS = new Set(['project_score', 'weekly_avg_score', 'daily_score', 'daily_avg_score']);
+
+function goalKindLabel(k) { return GOAL_KIND_LABEL[k] || k; }
+function goalPeriod(g) { return g.period === 'day' || String(g.kind || '').startsWith('daily_') ? 'day' : 'week'; }
+function goalIsScore(g) { return GOAL_SCORE_KINDS.has(g.kind) || (GOAL_METRIC_KINDS.has(g.kind) && (g.metric_key || 'score') === 'score'); }
+function goalKindInfo(kind) {
+  return { requiresProject: GOAL_PROJECT_KINDS.has(kind), usesMetric: GOAL_METRIC_KINDS.has(kind), isAvg: GOAL_AVG_KINDS.has(kind) };
+}
+function goalValueText(g, value, precise = false) {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) return '—';
+  if (goalIsScore(g)) {
+    if (precise) return fmtNum(value, 3);
+    if (GOAL_AVG_KINDS.has(g.kind)) return fmtFixed(value, 2);
+    return fmtScore(value, g.game);
+  }
+  const key = g.metric_key || 'score';
+  if (GOAL_METRIC_KINDS.has(g.kind)) {
+    if (key === 'accuracy') return fmtNum(value, 1);
+    if (key === 'avg_kill_time') return fmtNum(value, 2);
+    return fmtNum(value, Number.isInteger(Number(value)) ? 0 : 1);
+  }
+  if (g.unit === '分钟') return fmtNum(value, 1);
+  return fmtNum(value, Number.isInteger(Number(value)) ? 0 : 1);
+}
+function goalAmountText(g, value, precise = false) {
+  const text = goalValueText(g, value, precise);
+  if (text === '—') return text;
+  const unit = goalIsScore(g) ? '分' : (g.unit || '');
+  if (!unit) return text;
+  return unit === '%' ? `${text}%` : `${text} ${unit}`;
+}
+function goalProgressTexts(g) {
+  let cur = goalAmountText(g, g.current);
+  let tgt = goalAmountText(g, g.target);
+  // 展示取整后若与目标看起来相等但实际未达成，临时提高精度，避免“80.00 / 80.00 分 99%”。
+  if (!g.done && g.current !== null && g.current !== undefined && cur === tgt) {
+    cur = goalAmountText(g, g.current, true);
+    tgt = goalAmountText(g, g.target, true);
+  }
+  return { cur, tgt };
 }
 function goalMeta(g) {
-  if (g.kind === 'weekly_count' || g.kind === 'weekly_minutes') return (g.project_name || '全部项目') + ' · 本周';
-  const m = (g.kind === 'project_metric' ? (g.metric_key || 'score') : 'score');
-  return (g.project_name || '未选项目') + ' · ' + (m === 'score' ? '最高分' : m);
+  const day = goalPeriod(g) === 'day';
+  const project = g.project_name || '未选项目';
+  const sampleNum = Number(g.sample);
+  const sample = Number.isFinite(sampleNum) ? ` · 已计入 ${sampleNum} 局` : '';
+  if (g.kind === 'weekly_count' || g.kind === 'daily_count' || g.kind === 'weekly_minutes' || g.kind === 'daily_minutes') {
+    return `${g.project_name || '全部项目'} · ${day ? '今日' : '本周'} · 已练 ${Number.isFinite(sampleNum) ? sampleNum : 0} 局`;
+  }
+  if (GOAL_AVG_KINDS.has(g.kind)) return `${project} · ${day ? '今日' : '本周'}平均分${sample}`;
+  if (g.kind === 'project_score') return `${project} · 历史最高分${sample}`;
+  if (g.kind === 'project_metric') return `${project} · 历史最佳${g.metric_label ? ' · ' + g.metric_label : ''}${sample}`;
+  if (g.kind === 'daily_score') return `${project} · 今日最高分${sample}`;
+  if (g.kind === 'daily_metric') return `${project} · 今日最佳${g.metric_label ? ' · ' + g.metric_label : ''}${sample}`;
+  return `${project} · ${day ? '今日' : '本周'}`;
+}
+function goalPct(g) {
+  const pct = Math.max(0, Math.min(100, Number(g.progress) || 0));
+  return g.done ? 100 : Math.min(99, Math.round(pct));
+}
+function goalCardHtml(g) {
+  const pct = goalPct(g);
+  const { cur, tgt } = goalProgressTexts(g);
+  return `<div class="goal-card${g.done ? ' done' : ''}">
+    <div class="goal-head"><div><div class="goal-title">${esc(g.title)}${g.done ? '<span class="goal-done-tag">已达成</span>' : ''}</div><div class="goal-meta">${esc(goalMeta(g))}</div></div><button type="button" class="btn small ghost goal-actions" data-del-goal="${g.id}" title="删除目标">删除</button></div>
+    <div class="goal-progress-label"><span>${esc(cur)} / ${esc(tgt)}</span><b>${pct}%</b></div>
+    <div class="progress ${g.done ? 'good' : ''}"><i style="width:${pct}%"></i></div>
+  </div>`;
+}
+function goalMiniHtml(period, goals, week, todayStr) {
+  const list = (goals || []).filter(g => goalPeriod(g) === period);
+  const isDay = period === 'day';
+  const done = list.filter(g => g.done).length;
+  const title = isDay ? '今日目标' : '本周目标';
+  const dateText = isDay ? `${shortDate(todayStr)} ${weekdayName(todayStr)}` : `${shortDate(week.start)} – ${shortDate(week.end)}`;
+  const focus = list.find(g => !g.done) || list[0];
+  const aria = `${title}，${list.length ? `${list.length} 个目标，${done} 个已达成` : '还没有目标'}，点击${list.length ? '展开设置' : '添加'}`;
+  const body = focus ? (() => {
+    const pct = goalPct(focus);
+    const { cur, tgt } = goalProgressTexts(focus);
+    return `<div class="goal-mini-focus">
+      <div class="goal-mini-focus-head"><span class="goal-mini-focus-title">${esc(focus.title)}</span><b>${pct}%</b></div>
+      <div class="progress ${focus.done ? 'good' : ''}"><i style="width:${pct}%"></i></div>
+      <div class="goal-mini-focus-meta">${esc(cur)} / ${esc(tgt)}${list.length > 1 ? ` · 另 ${list.length - 1} 个目标` : ''}</div>
+    </div>`;
+  })() : `<div class="goal-mini-empty">还没有目标<span>点开添加 →</span></div>`;
+  return `<div class="goal-mini goal-mini-${isDay ? 'day' : 'week'}" data-open-goal="${period}" role="button" tabindex="0" aria-label="${esc(aria)}">
+    <div class="goal-mini-head"><div><h2>${title}</h2><div class="goal-mini-date">${esc(dateText)}${list.length ? ` · 已达成 ${done}/${list.length}` : ''}</div></div><span class="goal-mini-open">${list.length ? '展开' : '添加'} →</span></div>
+    ${body}
+  </div>`;
+}
+function localWeekBounds(dayStr) {
+  const d = parseLocalDate(dayStr);
+  const offset = (d.getDay() + 6) % 7;
+  const start = new Date(d.getFullYear(), d.getMonth(), d.getDate() - offset);
+  const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
+  return { start: isoDate(start), end: isoDate(end) };
+}
+function goalContext() {
+  const ctx = state.training.goalCtx || {};
+  const today = ctx.today || localToday();
+  const week = ctx.weekStart && ctx.weekEnd ? { start: ctx.weekStart, end: ctx.weekEnd } : localWeekBounds(today);
+  return { today, weekStart: week.start, weekEnd: week.end };
+}
+function goalGameQuery() {
+  return state.game === 'all' ? '' : '?game=' + encodeURIComponent(state.game);
+}
+async function refreshGoalsState() {
+  const fresh = await api('/api/goals' + goalGameQuery());
+  state.training.goals = fresh.goals || [];
+  if (fresh.today) {
+    const week = localWeekBounds(fresh.today);
+    state.training.goalCtx = { today: fresh.today, weekStart: fresh.week_start || week.start, weekEnd: fresh.week_end || week.end };
+  }
+  return fresh;
+}
+function goalModalIsOpen(period) {
+  return state.training.goalModalPeriod === period && Boolean(document.querySelector('#goal-modal'));
+}
+function goalTargetUnit(kind, metricKey) {
+  if (kind === 'weekly_count' || kind === 'daily_count') return '局';
+  if (kind === 'weekly_minutes' || kind === 'daily_minutes') return '分钟';
+  if (GOAL_SCORE_KINDS.has(kind)) return '分';
+  if (GOAL_METRIC_KINDS.has(kind)) return (GOAL_METRIC_META[metricKey] || {}).unit || '';
+  return '';
+}
+function goalTargetPlaceholder(kind, metricKey) {
+  if (kind === 'weekly_count' || kind === 'daily_count') return '例如 20';
+  if (kind === 'weekly_minutes' || kind === 'daily_minutes') return '例如 120';
+  if (GOAL_AVG_KINDS.has(kind) || kind === 'project_score' || kind === 'daily_score') return '例如 80';
+  if (metricKey === 'accuracy') return '例如 70';
+  if (metricKey === 'avg_kill_time') return '例如 0.5';
+  if (metricKey === 'kills') return '例如 100';
+  return '例如 80';
+}
+function goalKindHint(kind, metricKey) {
+  const day = kind.startsWith('daily_');
+  if (kind === 'weekly_avg_score') return '按所选项目本周已确认分数求平均；不是最高分，也不是单局分数。';
+  if (kind === 'daily_avg_score') return '按所选项目今天已确认分数求平均；不是最高分，也不是单局分数。';
+  if (kind === 'weekly_count' || kind === 'daily_count') return `按${day ? '今天' : '本周'}全部训练记录统计局数，不要求已确认分数。`;
+  if (kind === 'weekly_minutes' || kind === 'daily_minutes') return `按${day ? '今天' : '本周'}全部训练记录的时长求和，不要求已确认分数。`;
+  if (kind === 'project_score') return '达到历史已确认最高分即算完成（包含本周之前的全部记录）。';
+  if (kind === 'daily_score') return '达到今天已确认最高分即算完成。';
+  if (kind === 'project_metric') return `按历史最佳${GOAL_METRIC_META[metricKey]?.label || metricKey}判断；${GOAL_METRIC_META[metricKey]?.direction === 'lower' ? '越低越好' : '越高越好'}。`;
+  if (kind === 'daily_metric') return `按今天最佳${GOAL_METRIC_META[metricKey]?.label || metricKey}判断；${GOAL_METRIC_META[metricKey]?.direction === 'lower' ? '越低越好' : '越高越好'}。`;
+  return '';
+}
+function goalFormStateFromDom() {
+  return {
+    kind: $('#goal-kind')?.value || '',
+    projectId: $('#goal-project')?.value || '',
+    metricKey: $('#goal-metric')?.value || 'score',
+    targetValue: $('#goal-target')?.value || '',
+  };
+}
+function goalModalHtml(period, goals, formState = {}) {
+  const isDay = period === 'day';
+  const ctx = goalContext();
+  const dateText = isDay ? `${shortDate(ctx.today)} ${weekdayName(ctx.today)}` : `${shortDate(ctx.weekStart)} – ${shortDate(ctx.weekEnd)}`;
+  const list = (goals || []).filter(g => goalPeriod(g) === period);
+  const projects = filteredProjects();
+  const kinds = GOAL_KIND_OPTIONS[period] || GOAL_KIND_OPTIONS.week;
+  const chosenKind = kinds.some(x => x[0] === formState.kind) ? formState.kind : kinds[0][0];
+  const projectId = String(formState.projectId || projects[0]?.id || '');
+  const metricKey = formState.metricKey || 'score';
+  const gameNote = state.game === 'all' ? '' : ' · 仅统计当前游戏';
+  const metricOpts = GOAL_METRIC_OPTIONS.map(([k, l]) => `<option value="${k}"${k === metricKey ? ' selected' : ''}>${esc(l)}</option>`).join('');
+  const projectOpts = projects.length
+    ? projects.map(p => `<option value="${p.id}"${String(p.id) === projectId ? ' selected' : ''}>${esc(p.name)}</option>`).join('')
+    : '<option value="">没有可用项目</option>';
+  return `<div class="modal-backdrop" data-goal-backdrop="1">
+    <div class="modal narrow goal-modal" id="goal-modal" role="dialog" aria-modal="true" aria-labelledby="goal-modal-title">
+      <div class="modal-head">
+        <div><h2 id="goal-modal-title">${isDay ? '今日目标' : '本周目标'}</h2><div class="modal-sub">${esc(dateText)} · ${isDay ? '按今天记录计算进度，跨天自动重新开始' : '按本周记录计算进度'}${gameNote}</div></div>
+        <button type="button" class="modal-close" id="goal-modal-close" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        ${list.length ? `<div class="goal-modal-list">${list.map(goalCardHtml).join('')}</div>` : `<div class="empty-box goal-modal-empty">还没有${isDay ? '今日' : '本周'}目标。在下面添加一个看得见的下一步。</div>`}
+        <div class="goal-modal-divider"></div>
+        <form class="goal-form" id="goal-form" novalidate>
+          <div class="goal-form-title">添加${isDay ? '今日' : '本周'}目标</div>
+          <div class="goal-form-grid">
+            <div class="field"><label for="goal-kind">目标类型</label><select id="goal-kind" class="input">${kinds.map(([k, l]) => `<option value="${k}"${k === chosenKind ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></div>
+            <div class="field"><label for="goal-target">目标值</label><div class="goal-target-wrap"><input id="goal-target" class="input" type="number" min="0" step="any" inputmode="decimal" placeholder="例如 20" value="${esc(formState.targetValue || '')}"><span id="goal-unit" class="goal-unit">分</span></div></div>
+            <div class="field" id="goal-project-wrap" hidden><label for="goal-project">项目</label><select id="goal-project" class="input">${projectOpts}</select></div>
+            <div class="field" id="goal-metric-wrap" hidden><label for="goal-metric">指标</label><select id="goal-metric" class="input">${metricOpts}</select></div>
+          </div>
+          <div class="goal-form-hint" id="goal-kind-hint"></div>
+          <div class="goal-form-actions"><button type="submit" class="btn primary" id="goal-add">添加目标</button></div>
+        </form>
+      </div>
+    </div>
+  </div>`;
+}
+function paintGoalModal(period, goals, formState = {}, focusTarget = false) {
+  const root = $('#modal-root');
+  root.innerHTML = goalModalHtml(period, goals, formState);
+  state.training.goalModalPeriod = period;
+  const backdrop = $('[data-goal-backdrop]', root);
+  const openedAt = performance.now();
+  let backdropDown = false;
+  backdrop.addEventListener('pointerdown', e => { backdropDown = e.target === backdrop; });
+  backdrop.addEventListener('click', e => {
+    const fromBackdrop = e.target === backdrop && backdropDown;
+    backdropDown = false;
+    // 小模块双击打开时，第二下会落在刚出现的遮罩上；刚打开的一小段时间不把遮罩点击当作关闭。
+    if (fromBackdrop && performance.now() - openedAt > 250) closeModal();
+  });
+  $('#goal-modal-close', root).addEventListener('click', () => closeModal());
+  const syncGoalForm = () => {
+    const kind = $('#goal-kind').value;
+    const info = goalKindInfo(kind);
+    const metric = $('#goal-metric').value || 'score';
+    $('#goal-project-wrap').hidden = !info.requiresProject;
+    $('#goal-metric-wrap').hidden = !info.usesMetric;
+    $('#goal-project-wrap').classList.toggle('field-wide', !info.usesMetric);
+    const unit = goalTargetUnit(kind, metric);
+    const unitEl = $('#goal-unit');
+    unitEl.textContent = unit;
+    unitEl.hidden = !unit;
+    $('#goal-target').placeholder = goalTargetPlaceholder(kind, metric);
+    $('#goal-kind-hint').textContent = goalKindHint(kind, metric);
+  };
+  $('#goal-kind').addEventListener('change', syncGoalForm);
+  $('#goal-metric').addEventListener('change', syncGoalForm);
+  syncGoalForm();
+  $('#goal-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const kind = $('#goal-kind').value;
+    const target = Number($('#goal-target').value);
+    if (!Number.isFinite(target) || target <= 0) { toast('请填写大于 0 的目标值', 'error'); $('#goal-target').focus(); return; }
+    const info = goalKindInfo(kind);
+    const body = { kind, target };
+    if (info.requiresProject) {
+      const pid = Number($('#goal-project').value);
+      if (!pid) { toast('请先选择项目', 'error'); return; }
+      body.project_id = pid;
+    }
+    if (info.usesMetric) body.metric_key = $('#goal-metric').value || 'score';
+    const keep = { kind, projectId: $('#goal-project')?.value || '', metricKey: body.metric_key || 'score' };
+    const btn = $('#goal-add');
+    btn.disabled = true; btn.textContent = '正在添加…';
+    try {
+      const res = await api('/api/goals', { method: 'POST', body });
+      state.training.goals = res.goals || [];
+      toast('目标已添加');
+      try { await refreshGoalsState(); } catch (ignored) {}
+      if (goalModalIsOpen(period)) paintGoalModal(period, state.training.goals, keep, true);
+      else if (!document.querySelector('#goal-modal') && state.view === 'training') renderTraining();
+    } catch (err) {
+      toast(err.message, 'error');
+      const again = $('#goal-add'); if (again) { again.disabled = false; again.textContent = '添加目标'; }
+    }
+  });
+  $$('[data-del-goal]', root).forEach(btn => btn.addEventListener('click', async () => {
+    const keep = goalFormStateFromDom();
+    btn.disabled = true;
+    try {
+      const res = await api(`/api/goals/${btn.dataset.delGoal}/delete`, { method: 'POST', body: {} });
+      state.training.goals = res.goals || [];
+      toast('目标已删除');
+      try { await refreshGoalsState(); } catch (ignored) {}
+      if (goalModalIsOpen(period)) paintGoalModal(period, state.training.goals, keep, true);
+      else if (!document.querySelector('#goal-modal') && state.view === 'training') renderTraining();
+    } catch (err) {
+      toast(err.message, 'error');
+      btn.disabled = false;
+    }
+  }));
+  if (focusTarget) setTimeout(() => $('#goal-target')?.focus(), 30);
+}
+async function openGoalModal(period) {
+  const seq = (state.training.goalDialogSeq || 0) + 1;
+  state.training.goalDialogSeq = seq;
+  try {
+    await refreshGoalsState();
+    if (state.training.goalDialogSeq !== seq) return;
+    state.training.goalModalPeriod = period;
+    paintGoalModal(period, state.training.goals || [], {}, true);
+  } catch (e) {
+    if (state.training.goalDialogSeq === seq) toast(e.message, 'error');
+  }
 }
 
 function guideRoundOptionLabel(r, unavailable = false) {
@@ -1333,31 +1644,20 @@ function guideWeeklyPlanHtml(home) {
 
 async function renderTraining() {
   if (state.training.guideId) { await renderTrainingGuide(state.training.guideId); return; }
-  const gameParam = state.game === 'all' ? '' : '&game=' + encodeURIComponent(state.game);
   const gameQ = state.game === 'all' ? '' : '?game=' + encodeURIComponent(state.game);
   const [cal, sessData, goalsData, plansData, ov, guideData] = await Promise.all([
-    api('/api/calendar' + gameQ), api('/api/sessions' + gameQ), api('/api/goals'), api('/api/plans'),
+    api('/api/calendar' + gameQ), api('/api/sessions' + gameQ), api('/api/goals' + gameQ), api('/api/plans'),
     api('/api/overview' + gameQ), api('/api/training-guides'),
   ]);
   const projects = filteredProjects();
   const todayStr = localToday();
   const week = ov.week;
+  state.training.goals = goalsData.goals || [];
+  state.training.goalCtx = { today: goalsData.today || todayStr, weekStart: goalsData.week_start || week.start, weekEnd: goalsData.week_end || week.end };
   const homeList = guideData.home || [];
   const dailyPlanHtml = homeList.map(guideDailyPlanHtml).filter(Boolean).join('');
   const guidePlanHtml = homeList.map(guideWeeklyPlanHtml).filter(Boolean).join('');
-  const goalRows = goalsData.goals.length ? goalsData.goals.map(g => {
-    const current = g.current;
-    const unit = g.unit || '';
-    const isScoreGoal = g.kind === 'project_score' || (g.kind === 'project_metric' && (g.metric_key || 'score') === 'score');
-    const curText = isScoreGoal ? fmtScore(current, g.game) : (current !== null && current !== undefined ? fmtNum(current, Number.isInteger(current) ? 0 : 1) : '—');
-    const targetText = isScoreGoal ? fmtScore(g.target, g.game) : fmtNum(g.target, Number.isInteger(g.target) ? 0 : 1);
-    return `<div class="goal-card">
-      <div class="goal-head"><div><div class="goal-title">${esc(g.title)}</div><div class="goal-meta">${esc(goalMeta(g))} · 目标 ${esc(targetText)} ${esc(unit)}</div></div><button type="button" class="btn small ghost goal-actions" data-del-goal="${g.id}" title="删除目标">删除</button></div>
-      <div class="goal-progress-label"><span>${esc(curText)} / ${esc(targetText)} ${esc(unit)}</span><b>${Math.round(g.progress)}%</b></div>
-      <div class="progress ${g.done ? 'good' : ''}"><i style="width:${Math.min(100, g.progress).toFixed(0)}%"></i></div>
-    </div>`;
-  }).join('') : '<div class="empty-mini">还没有目标。设一个小的、看得见的下一步。</div>';
-  const projectOpts = `<option value="">全部项目</option>` + projects.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  const goalDockHtml = `<div class="goal-dock" aria-label="周目标与日目标">${goalMiniHtml('week', state.training.goals, week, todayStr)}${goalMiniHtml('day', state.training.goals, week, todayStr)}</div>`;
   const planRows = plansData.plans.map(p => `
     <div class="plan-card">
       <div class="plan-head"><div><div class="plan-title">${esc(p.title)}</div><div class="goal-meta">本周 ${esc(shortDate(p.week_start))} 开始 · 完成度 ${Math.round(p.progress)}%</div></div><button type="button" class="btn small ghost" data-del-plan="${p.id}">删除</button></div>
@@ -1393,17 +1693,7 @@ async function renderTraining() {
         <div class="card-head" style="padding:17px 18px 0;margin-bottom:0"><div><h2>训练日历</h2><div class="card-sub">近半年 · 每一格是一天 · 颜色越深，练得越多</div></div><span class="card-sub">连续 ${cal.streak} 天</span></div>
         <div class="heat-wrap">${heat}<div class="heat-legend"><span>少</span><span class="heat-cell"></span><span class="heat-cell l1"></span><span class="heat-cell l2"></span><span class="heat-cell l3"></span><span class="heat-cell l4"></span><span>多</span></div></div>
       </section>
-      <section class="card card-pad">
-        <div class="card-head"><div><h2>本周目标</h2><div class="card-sub">${esc(shortDate(week.start))} – ${esc(shortDate(week.end))}</div></div></div>
-        ${goalRows}
-        <div class="inline-form" id="goal-form">
-          <div class="field"><label for="goal-kind">目标类型</label><select id="goal-kind" class="input"><option value="weekly_count">每周局数</option><option value="weekly_minutes">每周分钟</option><option value="project_score">项目分数</option><option value="project_metric">项目指标</option></select></div>
-          <div class="field"><label for="goal-target">目标值</label><input id="goal-target" class="input" type="number" min="0" step="any" placeholder="例如 20" style="width:100px"></div>
-          <div class="field" id="goal-project-wrap" hidden><label for="goal-project">项目</label><select id="goal-project" class="input" style="max-width:170px">${projects.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></div>
-          <div class="field" id="goal-metric-wrap" hidden><label for="goal-metric">指标</label><select id="goal-metric" class="input"><option value="score">分数</option><option value="accuracy">准确率</option><option value="kills">击杀</option><option value="avg_kill_time">平均击杀时间</option></select></div>
-          <button type="button" class="btn small primary" id="goal-add">添加目标</button>
-        </div>
-      </section>
+      ${goalDockHtml}
     </div>
     <div class="two-col">
       <section class="card card-pad">
@@ -1425,25 +1715,12 @@ async function renderTraining() {
         <div class="session-list">${sessionRows || '<div class="empty-mini">还没有训练时段。开始第一局吧。</div>'}</div>
       </section>
     </div>`;
-  // goal form visibility + handlers
-  const gk = $('#goal-kind');
-  const syncGoalFields = () => {
-    const k = gk.value;
-    $('#goal-project-wrap').hidden = !k.startsWith('project_');
-    $('#goal-metric-wrap').hidden = k !== 'project_metric';
-  };
-  gk.addEventListener('change', syncGoalFields); syncGoalFields();
-  $('#goal-add').addEventListener('click', async () => {
-    const kind = gk.value, target = Number($('#goal-target').value);
-    if (!target || target <= 0) return toast('请填写大于 0 的目标值', 'error');
-    const body = { kind, target };
-    if (kind.startsWith('project_')) { body.project_id = Number($('#goal-project').value); if (!body.project_id) return toast('请先选择项目', 'error'); }
-    if (kind === 'project_metric') body.metric_key = $('#goal-metric').value;
-    try { await api('/api/goals', { method: 'POST', body }); toast('目标已添加'); renderTraining(); } catch (e) { toast(e.message, 'error'); }
+  // 目标小模块：点击/回车展开浮层，在浮层里查看进度、增删目标。
+  $$('#view [data-open-goal]').forEach(el => {
+    const open = () => openGoalModal(el.dataset.openGoal);
+    el.addEventListener('click', open);
+    el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
   });
-  $$('[data-del-goal]').forEach(b => b.addEventListener('click', async () => {
-    try { await api(`/api/goals/${b.dataset.delGoal}/delete`, { method: 'POST', body: {} }); renderTraining(); } catch (e) { toast(e.message, 'error'); }
-  }));
   $('#plan-add-item').addEventListener('click', () => {
     const pid = Number($('#plan-project').value), n = Math.max(1, Math.min(100, Number($('#plan-rounds').value) || 1));
     if (!pid) return toast('请选择项目', 'error');
@@ -3621,8 +3898,15 @@ async function openRetentionModal(firstRun = false) {
 function closeModal(refresh = true) {
   const root = $('#modal-root');
   const had = root.innerHTML.trim().length > 0;
+  state.training.goalDialogSeq = (state.training.goalDialogSeq || 0) + 1;
+  const goalPeriod = state.training.goalModalPeriod;
+  state.training.goalModalPeriod = null;
   root.innerHTML = '';
-  if (had && refresh && state.boot) renderView();
+  if (had && refresh && state.boot) {
+    renderView().then(() => {
+      if (goalPeriod) $(`#view [data-open-goal="${goalPeriod}"]`)?.focus();
+    });
+  }
 }
 
 /* ------------------------------------------------------------------ routing */

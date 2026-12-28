@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import mimetypes
 import os
 import re
@@ -18,7 +19,7 @@ from typing import Any, Callable
 
 from . import 分析 as analytics, 录制 as capture, 数据库 as db, 数据迁移 as datamove, 导入 as importer, 文字识别 as ocr, 路径 as paths, 录像保留 as retention, 时间工具 as timeutil, AI复盘 as ai, 对比复盘 as group_ai, 局内表现 as performance, 训练法 as guides, 动作分析 as action, 教练对照 as coach, 自动复盘 as auto_review
 
-APP_VERSION = "0.6.7"
+APP_VERSION = "0.6.8"
 DEFAULT_PORT = 52731
 _quit_callback: Callable[[], None] | None = None
 _server_ref: "AimLogHTTPServer | None" = None
@@ -301,45 +302,75 @@ def api_sessions(conn: sqlite3.Connection, q: dict) -> tuple[int, dict]:
     return 200, {"ok": True, "sessions": analytics.sessions(conn, _game(q))}
 
 
+def _goals_payload(conn: sqlite3.Connection, q: dict | None = None) -> dict:
+    q = q or {}
+    today = timeutil.now_local().date()
+    week_s, week_e = timeutil.week_bounds(today)
+    return {
+        "ok": True,
+        "goals": analytics.goals_with_progress(conn, today=today, game=_game(q)),
+        "today": today.isoformat(),
+        "week_start": week_s.isoformat(),
+        "week_end": week_e.isoformat(),
+    }
+
+
 def api_goals(conn: sqlite3.Connection, q: dict) -> tuple[int, dict]:
-    return 200, {"ok": True, "goals": analytics.goals_with_progress(conn)}
+    return 200, _goals_payload(conn, q)
 
 
 def api_goal_create(conn: sqlite3.Connection, body: dict) -> tuple[int, dict]:
     kind = body.get("kind")
-    if kind not in ("weekly_count", "weekly_minutes", "project_score", "project_metric"):
+    if kind not in analytics.GOAL_KINDS:
         return _error("未知目标类型")
     try:
         target = float(body.get("target"))
     except (TypeError, ValueError):
         return _error("目标值无效")
-    if target <= 0:
+    if not math.isfinite(target) or target <= 0:
         return _error("目标必须大于 0")
-    project_id = body.get("project_id")
-    if kind.startswith("project_") and not project_id:
-        return _error("请选择项目")
+    project_id = None
+    if kind in analytics.GOAL_PROJECT_KINDS:
+        raw_project = body.get("project_id")
+        if not raw_project:
+            return _error("请选择项目")
+        try:
+            project_id = int(raw_project)
+        except (TypeError, ValueError):
+            return _error("项目无效")
+        if not conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone():
+            return _error("项目不存在")
     title = str(body.get("title") or "").strip()[:80]
     if not title:
-        defaults = {
-            "weekly_count": "本周训练局数",
-            "weekly_minutes": "本周训练分钟",
-            "project_score": "项目目标分数",
-            "project_metric": "项目指标目标",
-        }
-        title = defaults[kind]
-    metric_key = (body.get("metric_key") or "score")[:40]
+        title = analytics.GOAL_DEFAULT_TITLES[kind]
+    metric_key = "score"
+    if kind in ("project_metric", "daily_metric"):
+        raw_metric = body.get("metric_key", "score")
+        if not isinstance(raw_metric, str) or raw_metric not in importer.METRIC_DEFS:
+            return _error("未知指标")
+        if importer.METRIC_DEFS[raw_metric].get("direction") == "neutral":
+            return _error("该指标不支持目标")
+        metric_key = raw_metric
+    period = analytics.GOAL_PERIOD[kind]
+    dup = conn.execute(
+        """SELECT 1 FROM goals WHERE active = 1 AND kind = ? AND COALESCE(project_id, 0) = ?
+           AND COALESCE(NULLIF(metric_key, ''), 'score') = ? AND period = ? AND ABS(target - ?) < 1e-9""",
+        (kind, project_id or 0, metric_key, period, target),
+    ).fetchone()
+    if dup:
+        return _error("已存在相同的目标")
     conn.execute(
-        "INSERT INTO goals(kind, title, target, project_id, metric_key, period, active, created_at) VALUES(?, ?, ?, ?, ?, 'week', 1, ?)",
-        (kind, title, target, project_id, metric_key, timeutil.now_local().isoformat(timespec="seconds")),
+        "INSERT INTO goals(kind, title, target, project_id, metric_key, period, active, created_at) VALUES(?, ?, ?, ?, ?, ?, 1, ?)",
+        (kind, title, target, project_id, metric_key, period, timeutil.now_local().isoformat(timespec="seconds")),
     )
     conn.commit()
-    return 200, {"ok": True, "goals": analytics.goals_with_progress(conn)}
+    return 200, _goals_payload(conn)
 
 
 def api_goal_delete(conn: sqlite3.Connection, gid: int) -> tuple[int, dict]:
     conn.execute("DELETE FROM goals WHERE id = ?", (gid,))
     conn.commit()
-    return 200, {"ok": True, "goals": analytics.goals_with_progress(conn)}
+    return 200, _goals_payload(conn)
 
 
 def api_plans(conn: sqlite3.Connection, q: dict) -> tuple[int, dict]:

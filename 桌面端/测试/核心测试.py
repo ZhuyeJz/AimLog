@@ -6186,7 +6186,7 @@ class ConclusionFirstReviewTests(unittest.TestCase):
         self.assertIn(".review-limits > summary", self.css)
         self.assertIn("border-left: 3px solid var(--accent)", self.css)
         versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
-        self.assertEqual(versions, ["20261228-extremecolor", "20261228-extremecolor"])
+        self.assertEqual(versions, ["20261228-goals", "20261228-goals"])
 
 
 class LongCopyContrastTests(unittest.TestCase):
@@ -6448,7 +6448,7 @@ class AutoReviewUiTests(unittest.TestCase):
         self.assertIn("-webkit-line-clamp: 2", self.css)
         self.assertIn("grid-template-columns: repeat(6, minmax(0, 1fr))", self.css)
         versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
-        self.assertEqual(versions, ["20261228-extremecolor", "20261228-extremecolor"])
+        self.assertEqual(versions, ["20261228-goals", "20261228-goals"])
 
 
 class ExtremeTagColorTests(unittest.TestCase):
@@ -6499,7 +6499,351 @@ class ExtremeTagColorTests(unittest.TestCase):
         self.assertTrue(plain)
         self.assertTrue(all("最低" not in text for text in plain), plain)
         versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
-        self.assertEqual(versions, ["20261228-extremecolor", "20261228-extremecolor"])
+        self.assertEqual(versions, ["20261228-goals", "20261228-goals"])
+
+
+class GoalTests(TempDataCase):
+    """周/日目标：新增项目平均分按周期已确认分数求均值；日目标按自然日归零。"""
+
+    TODAY = date(2026, 12, 28)
+
+    def _pid(self, name: str) -> int:
+        row = self.conn.execute("SELECT id FROM projects WHERE name = ?", (name,)).fetchone()
+        self.assertIsNotNone(row, f"project {name} should exist")
+        return int(row[0])
+
+    def _goal(self, goals: list[dict], kind: str, target: float) -> dict:
+        for g in goals:
+            if g["kind"] == kind and abs(float(g["target"]) - target) < 1e-9:
+                return g
+        self.fail(f"goal {kind} target={target} not found in {[(g['kind'], g['target']) for g in goals]}")
+
+    def _add_metric(self, rid: int, key: str, value: float, *, state: str = "confirmed") -> None:
+        d = importer.METRIC_DEFS[key]
+        self.conn.execute(
+            """
+            INSERT OR REPLACE INTO metrics(round_id, key, label, value, value_text, unit, direction,
+                                           decimals, primary_metric, source, raw_text, state, updated_at)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?, ?)
+            """,
+            (rid, key, d["label"], value, str(value), d["unit"], d["direction"], d["decimals"],
+             1, str(value), state, timeutil.utc_now_iso()),
+        )
+        self.conn.commit()
+
+    def test_weekly_average_uses_only_this_week_confirmed_project_scores(self):
+        self.add_round("avg:1", game="kovaaks", project="AimAvg", score=80, ended="2026-12-28T10:00:00+08:00")
+        self.add_round("avg:2", game="kovaaks", project="AimAvg", score=60, ended="2026-12-28T10:10:00+08:00")
+        self.add_round("avg:3", game="kovaaks", project="AimAvg", score=100, ended="2026-12-28T10:20:00+08:00")
+        self.add_round("avg:old", game="kovaaks", project="AimAvg", score=200, ended="2026-12-21T10:00:00+08:00")
+        self.add_round("avg:pending", game="kovaaks", project="AimAvg", score=999, ended="2026-12-28T10:30:00+08:00",
+                       score_state="pending", state="pending")
+        self.add_round("avg:other", game="kovaaks", project="Other", score=50, ended="2026-12-28T10:40:00+08:00")
+        self.add_round("avg:zero", project="ZeroAvg", score=0, ended="2026-12-28T10:50:00+08:00")
+        self.add_round("avg:miss", project="EmptyAvg", score=None, ended="2026-12-28T11:00:00+08:00")
+        pid = self._pid("AimAvg")
+
+        svc = service
+        status, _ = svc.api_goal_create(self.conn, {"kind": "weekly_avg_score", "target": 80, "project_id": pid})
+        self.assertEqual(status, 200)
+        status, _ = svc.api_goal_create(self.conn, {"kind": "weekly_avg_score", "target": 90, "project_id": pid})
+        self.assertEqual(status, 200)
+        status, _ = svc.api_goal_create(self.conn, {"kind": "project_score", "target": 200, "project_id": pid})
+        self.assertEqual(status, 200)
+        status, _ = svc.api_goal_create(self.conn, {"kind": "weekly_avg_score", "target": 50,
+                                                     "project_id": self._pid("ZeroAvg")})
+        self.assertEqual(status, 200)
+        status, _ = svc.api_goal_create(self.conn, {"kind": "weekly_avg_score", "target": 50,
+                                                     "project_id": self._pid("EmptyAvg")})
+        self.assertEqual(status, 200)
+
+        goals = analytics.goals_with_progress(self.conn, today=self.TODAY)
+        g80 = self._goal(goals, "weekly_avg_score", 80)
+        self.assertEqual(g80["period"], "week")
+        self.assertEqual(g80["scope"], "period")
+        self.assertEqual(g80["sample"], 3)
+        self.assertAlmostEqual(g80["current"], 80.0)
+        self.assertTrue(g80["done"])
+        self.assertAlmostEqual(g80["progress"], 100.0)
+        self.assertEqual(g80["unit"], "分")
+        self.assertEqual(g80["period_start"], "2026-12-28")
+        self.assertEqual(g80["period_end"], "2027-01-03")
+
+        g90 = self._goal(goals, "weekly_avg_score", 90)
+        self.assertFalse(g90["done"])
+        self.assertAlmostEqual(g90["progress"], 80.0 / 90.0 * 100.0)
+
+        # 旧的“项目最高分”仍然看历史最高（不是平均，也不是本周最高），避免破坏已有目标语义。
+        high = self._goal(goals, "project_score", 200)
+        self.assertEqual(high["scope"], "all")
+        self.assertEqual(high["sample"], 4)
+        self.assertAlmostEqual(high["current"], 200.0)
+        self.assertTrue(high["done"])
+
+        # 0 分是有效已确认分数；缺分数的局不计入，也不把平均值拉低成 0。
+        zero = next(g for g in goals if g["kind"] == "weekly_avg_score" and g["project_name"] == "ZeroAvg")
+        self.assertEqual((zero["sample"], zero["current"], zero["done"]), (1, 0.0, False))
+        empty = next(g for g in goals if g["kind"] == "weekly_avg_score" and g["project_name"] == "EmptyAvg")
+        self.assertIsNone(empty["current"])
+        self.assertEqual((empty["sample"], empty["progress"], empty["done"]), (0, 0.0, False))
+
+    def test_daily_goals_reset_at_midnight_and_use_today_only(self):
+        self.add_round("day:1", game="kovaaks", project="DailyProj", score=80, ended="2026-12-28T10:00:00+08:00")
+        self.add_round("day:2", game="kovaaks", project="DailyProj", score=100, ended="2026-12-28T10:10:00+08:00")
+        self.add_round("day:miss", game="kovaaks", project="DailyProj", score=None, ended="2026-12-28T10:20:00+08:00")
+        self.add_round("day:yday", game="kovaaks", project="DailyProj", score=200, ended="2026-12-27T10:00:00+08:00")
+        self.add_round("day:other", game="kovaaks", project="DailyOther", score=10, ended="2026-12-28T10:30:00+08:00")
+        pid = self._pid("DailyProj")
+        self._add_metric(self.conn.execute("SELECT id FROM rounds WHERE uid = 'day:1'").fetchone()[0], "avg_kill_time", 0.40)
+        self._add_metric(self.conn.execute("SELECT id FROM rounds WHERE uid = 'day:2'").fetchone()[0], "avg_kill_time", 0.50)
+
+        svc = service
+        for body in (
+            {"kind": "daily_count", "target": 4},
+            {"kind": "daily_minutes", "target": 4},
+            {"kind": "daily_score", "target": 95, "project_id": pid},
+            {"kind": "daily_avg_score", "target": 90, "project_id": pid},
+            {"kind": "daily_metric", "target": 0.45, "project_id": pid, "metric_key": "avg_kill_time"},
+            {"kind": "daily_metric", "target": 0.35, "project_id": pid, "metric_key": "avg_kill_time"},
+            {"kind": "weekly_avg_score", "target": 90, "project_id": pid},
+        ):
+            status, payload = svc.api_goal_create(self.conn, body)
+            self.assertEqual(status, 200, payload)
+
+        goals = analytics.goals_with_progress(self.conn, today=self.TODAY)
+        self.assertTrue(all(g["period"] == "day" for g in goals if g["kind"].startswith("daily_")))
+        # 今日局数/分钟统计全部项目（含同一天的 DailyOther 和缺分数局），不要求已确认。
+        count = self._goal(goals, "daily_count", 4)
+        self.assertEqual((count["current"], count["sample"], count["done"]), (4.0, 4, True))
+        minutes = self._goal(goals, "daily_minutes", 4)
+        self.assertEqual((minutes["current"], minutes["unit"], minutes["done"]), (4.0, "分钟", True))
+        dscore = self._goal(goals, "daily_score", 95)
+        self.assertEqual((dscore["current"], dscore["sample"], dscore["done"]), (100.0, 2, True))
+        davg = self._goal(goals, "daily_avg_score", 90)
+        self.assertEqual((davg["current"], davg["sample"], davg["done"]), (90.0, 2, True))
+        dmetric_ok = self._goal(goals, "daily_metric", 0.45)
+        self.assertEqual(dmetric_ok["direction"], "lower")
+        self.assertAlmostEqual(dmetric_ok["current"], 0.40)
+        self.assertTrue(dmetric_ok["done"])
+        self.assertAlmostEqual(dmetric_ok["progress"], 100.0)
+        dmetric_wait = self._goal(goals, "daily_metric", 0.35)
+        self.assertFalse(dmetric_wait["done"])
+        self.assertAlmostEqual(dmetric_wait["progress"], 0.35 / 0.40 * 100.0)
+
+        # 跨过午夜：日目标全部从头计算；周平均仍包含本周内昨天和今天的已确认分数。
+        tomorrow = analytics.goals_with_progress(self.conn, today=date(2026, 12, 29))
+        for kind, target, expect in (("daily_count", 4, 0.0), ("daily_minutes", 4, 0.0), ("daily_score", 95, None),
+                                     ("daily_avg_score", 90, None), ("daily_metric", 0.45, None)):
+            g = self._goal(tomorrow, kind, target)
+            if expect is None:
+                self.assertIsNone(g["current"], kind)
+            else:
+                self.assertAlmostEqual(g["current"], expect)
+            self.assertEqual(g["progress"], 0.0, kind)
+            self.assertFalse(g["done"], kind)
+        self.assertAlmostEqual(self._goal(tomorrow, "weekly_avg_score", 90)["current"], 90.0)
+
+    @mock.patch.object(timeutil, "now_local", return_value=datetime(2026, 12, 28, 12, 0))
+    def test_goal_api_validates_and_stores_period(self, _now):
+        rid = self.add_round("api:1", project="Gridshot", score=100, ended="2026-12-28T10:00:00+08:00")
+        pid = self._pid("Gridshot")
+        self.assertIsNotNone(rid)
+
+        status, payload = service.api_goal_create(self.conn, {"kind": "weekly_avg_score", "target": 80})
+        self.assertEqual(status, 400)
+        self.assertIn("项目", payload["error"])
+        for bad in (0, -1, "abc", float("nan"), float("inf")):
+            status, _ = service.api_goal_create(self.conn, {"kind": "daily_count", "target": bad})
+            self.assertEqual(status, 400, f"target={bad!r}")
+        status, _ = service.api_goal_create(self.conn, {"kind": "unknown", "target": 1})
+        self.assertEqual(status, 400)
+        status, _ = service.api_goal_create(self.conn, {"kind": "daily_avg_score", "target": 80, "project_id": 999999})
+        self.assertEqual(status, 400)
+        for bad_metric in ("nonexistent_metric", 123, ["accuracy"], {"a": 1}, "shots"):
+            status, _ = service.api_goal_create(self.conn, {"kind": "project_metric", "target": 70, "project_id": pid,
+                                                            "metric_key": bad_metric})
+            self.assertEqual(status, 400, f"metric_key={bad_metric!r}")
+
+        status, payload = service.api_goal_create(self.conn, {"kind": "daily_avg_score", "target": 80, "project_id": pid})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["today"], "2026-12-28")
+        self.assertEqual((payload["week_start"], payload["week_end"]), ("2026-12-28", "2027-01-03"))
+        rows = {r["kind"]: r for r in payload["goals"]}
+        self.assertEqual(rows["daily_avg_score"]["period"], "day")
+        self.assertEqual(rows["daily_avg_score"]["title"], "今日项目平均分")
+        self.assertAlmostEqual(rows["daily_avg_score"]["current"], 100.0)
+        status, dup = service.api_goal_create(self.conn, {"kind": "daily_avg_score", "target": 80, "project_id": pid})
+        self.assertEqual(status, 400)
+        self.assertIn("已存在", dup["error"])
+        status, payload = service.api_goal_create(self.conn, {"kind": "weekly_count", "target": 5})
+        self.assertEqual(status, 200)
+        weekly = next(g for g in payload["goals"] if g["kind"] == "weekly_count")
+        self.assertEqual((weekly["period"], weekly["project_id"]), ("week", None))
+
+        status, payload = service.api_goal_delete(self.conn, rows["daily_avg_score"]["id"])
+        self.assertEqual(status, 200)
+        self.assertNotIn("daily_avg_score", {g["kind"] for g in payload["goals"]})
+
+    def test_legacy_project_metric_direction_and_all_time(self):
+        r_old = self.add_round("pm:old", game="kovaaks", project="MetricProj", score=80, ended="2026-12-20T10:00:00+08:00")
+        r_new = self.add_round("pm:new", game="kovaaks", project="MetricProj", score=90, ended="2026-12-28T10:00:00+08:00")
+        self._add_metric(r_old, "avg_kill_time", 0.50)
+        self._add_metric(r_new, "avg_kill_time", 0.40)
+        self._add_metric(r_old, "accuracy", 60.0)
+        self._add_metric(r_new, "accuracy", 90.0)
+        pid = self._pid("MetricProj")
+        for body in (
+            {"kind": "project_metric", "target": 0.45, "project_id": pid, "metric_key": "avg_kill_time"},
+            {"kind": "project_metric", "target": 0.30, "project_id": pid, "metric_key": "avg_kill_time"},
+            {"kind": "project_metric", "target": 80, "project_id": pid, "metric_key": "accuracy"},
+            {"kind": "daily_metric", "target": 0.45, "project_id": pid, "metric_key": "avg_kill_time"},
+        ):
+            status, payload = service.api_goal_create(self.conn, body)
+            self.assertEqual(status, 200, payload)
+
+        goals = analytics.goals_with_progress(self.conn, today=self.TODAY)
+        lower_ok = self._goal(goals, "project_metric", 0.45)
+        self.assertEqual((lower_ok["scope"], lower_ok["period"], lower_ok["direction"]), ("all", "week", "lower"))
+        self.assertAlmostEqual(lower_ok["current"], 0.40)
+        self.assertTrue(lower_ok["done"])
+        self.assertAlmostEqual(lower_ok["progress"], 100.0)
+        lower_wait = self._goal(goals, "project_metric", 0.30)
+        self.assertFalse(lower_wait["done"])
+        self.assertAlmostEqual(lower_wait["progress"], 75.0)
+        acc = self._goal(goals, "project_metric", 80)
+        self.assertAlmostEqual(acc["current"], 90.0)
+        self.assertTrue(acc["done"])
+        daily = self._goal(goals, "daily_metric", 0.45)
+        self.assertEqual((daily["scope"], daily["period"]), ("period", "day"))
+        self.assertAlmostEqual(daily["current"], 0.40)
+        self.assertEqual(daily["sample"], 1)
+        self.assertTrue(daily["done"])
+
+    @mock.patch.object(timeutil, "now_local", return_value=datetime(2026, 12, 28, 12, 0))
+    def test_goals_follow_current_game_filter(self, _now):
+        self.add_round("gf:k1", game="kovaaks", project="GameK", score=80, ended="2026-12-28T10:00:00+08:00")
+        self.add_round("gf:k2", game="kovaaks", project="GameK", score=100, ended="2026-12-28T10:05:00+08:00")
+        self.add_round("gf:a1", game="aimlabs", project="GameA", score=50, ended="2026-12-28T10:10:00+08:00")
+        self.add_round("gf:a2", game="aimlabs", project="GameA", score=60, ended="2026-12-28T10:15:00+08:00")
+        self.add_round("gf:a3", game="aimlabs", project="GameA", score=70, ended="2026-12-28T10:20:00+08:00")
+        kid = self._pid("GameK")
+        for body in (
+            {"kind": "weekly_count", "target": 10},
+            {"kind": "daily_count", "target": 10},
+            {"kind": "weekly_avg_score", "target": 80, "project_id": kid},
+        ):
+            status, payload = service.api_goal_create(self.conn, body)
+            self.assertEqual(status, 200, payload)
+
+        all_goals = analytics.goals_with_progress(self.conn, today=self.TODAY)
+        self.assertEqual({g["kind"] for g in all_goals}, {"weekly_count", "daily_count", "weekly_avg_score"})
+        aim = analytics.goals_with_progress(self.conn, today=self.TODAY, game="aimlabs")
+        kov = analytics.goals_with_progress(self.conn, today=self.TODAY, game="kovaaks")
+        self.assertNotIn("weekly_avg_score", {g["kind"] for g in aim})
+        self.assertIn("weekly_avg_score", {g["kind"] for g in kov})
+        self.assertEqual(next(g for g in aim if g["kind"] == "weekly_count")["current"], 3.0)
+        self.assertEqual(next(g for g in kov if g["kind"] == "weekly_count")["current"], 2.0)
+        self.assertEqual(next(g for g in all_goals if g["kind"] == "weekly_count")["current"], 5.0)
+        self.assertEqual(next(g for g in aim if g["kind"] == "daily_count")["current"], 3.0)
+        self.assertAlmostEqual(next(g for g in kov if g["kind"] == "weekly_avg_score")["current"], 90.0)
+
+        status, payload = service.api_goals(self.conn, {"game": "aimlabs"})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["today"], "2026-12-28")
+        self.assertNotIn("weekly_avg_score", {g["kind"] for g in payload["goals"]})
+        self.assertEqual(next(g for g in payload["goals"] if g["kind"] == "weekly_count")["current"], 3.0)
+
+
+class GoalUiTests(unittest.TestCase):
+    """界面静态校验：周/日目标小模块、点击浮层、平均分选项与资源版本。"""
+
+    ROOT = Path(__file__).resolve().parents[1]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.js = (cls.ROOT / "界面资源" / "界面.js").read_text(encoding="utf-8")
+        cls.css = (cls.ROOT / "界面资源" / "样式.css").read_text(encoding="utf-8")
+        cls.html = (cls.ROOT / "界面资源" / "首页.html").read_text(encoding="utf-8")
+
+    @staticmethod
+    def _js_fn(js, name, next_name):
+        start = js.index("function " + name + "(")
+        end = js.index("function " + next_name + "(", start)
+        return js[start:end]
+
+    def test_average_score_options_and_explanation(self):
+        self.assertIn("['weekly_avg_score', '项目平均分']", self.js)
+        self.assertIn("['daily_avg_score', '项目平均分']", self.js)
+        self.assertIn("GOAL_KIND_OPTIONS", self.js)
+        hint = self._js_fn(self.js, "goalKindHint", "goalFormStateFromDom")
+        self.assertIn("按所选项目本周已确认分数求平均", hint)
+        self.assertIn("不是最高分，也不是单局分数", hint)
+        self.assertIn("按所选项目今天已确认分数求平均", hint)
+        meta = self._js_fn(self.js, "goalMeta", "goalCardHtml")
+        self.assertIn("${day ? '今日' : '本周'}平均分${sample}", meta)
+        self.assertIn("已计入", meta)
+        pct = self._js_fn(self.js, "goalPct", "goalCardHtml")
+        self.assertIn("g.done ? 100 : Math.min(99, Math.round(pct))", pct, "未达成时不应显示 100%")
+        fmt = self._js_fn(self.js, "goalValueText", "goalAmountText")
+        self.assertIn("fmtScore(value, g.game)", fmt)
+        self.assertIn("fmtFixed(value, 2)", fmt)
+        self.assertIn("fmtNum(value, 3)", fmt)
+        texts = self._js_fn(self.js, "goalProgressTexts", "goalMeta")
+        self.assertIn("cur === tgt", texts, "展示取整相等但未达成时应提高精度")
+
+    def test_weekly_and_daily_are_compact_modules_opening_a_modal(self):
+        mini = self._js_fn(self.js, "goalMiniHtml", "localWeekBounds")
+        self.assertIn('data-open-goal="${period}"', mini)
+        self.assertIn('role="button" tabindex="0"', mini)
+        self.assertIn("aria-label=", mini)
+        self.assertIn("本周目标", mini)
+        self.assertIn("今日目标", mini)
+        self.assertIn("展开", mini)
+        self.assertIn("另 ${list.length - 1} 个目标", mini)
+        training = self._js_fn(self.js, "renderTraining", "renderSettings")
+        self.assertIn("goalMiniHtml('week'", training)
+        self.assertIn("goalMiniHtml('day'", training)
+        self.assertIn("goalDockHtml", training)
+        self.assertIn("data-open-goal", training)
+        self.assertIn("api('/api/goals' + gameQ)", training)
+        self.assertIn("goalsData.today", training)
+        self.assertNotIn('id="goal-form"', training, "目标添加表单应移入浮层，不再占训练主页空间")
+        modal = self._js_fn(self.js, "goalModalHtml", "paintGoalModal")
+        for needle in ('role="dialog" aria-modal="true"', 'id="goal-modal"', "goal-modal-list",
+                       'id="goal-form"', 'id="goal-kind"', 'id="goal-target"', 'id="goal-project"',
+                       'id="goal-metric"', 'id="goal-add"', "goal-form-hint", "跨天自动重新开始",
+                       "仅统计当前游戏", 'formState.targetValue'):
+            self.assertIn(needle, modal)
+        paint = self._js_fn(self.js, "paintGoalModal", "openGoalModal")
+        for needle in ("/api/goals", "/delete", "paintGoalModal(period", "data-del-goal", "closeModal()",
+                       "goalFormStateFromDom", "goalKindInfo", "goalTargetUnit", "refreshGoalsState",
+                       "goalModalIsOpen", "openedAt", "backdropDown", "performance.now() - openedAt > 250"):
+            self.assertIn(needle, paint)
+        open_fn = self._js_fn(self.js, "openGoalModal", "guideRoundOptionLabel")
+        for needle in ("await refreshGoalsState()", "goalDialogSeq", "state.training.goalModalPeriod = period"):
+            self.assertIn(needle, open_fn)
+        self.assertIn("paintGoalModal(period, state.training.goals", open_fn)
+        close_fn = self._js_fn(self.js, "closeModal", "renderView")
+        self.assertIn("goalPeriod", close_fn)
+        self.assertIn("data-open-goal", close_fn)
+        self.assertIn("state.training.goalModalPeriod = null", close_fn)
+        self.assertIn("goalDialogSeq", close_fn)
+        form_state = self._js_fn(self.js, "goalFormStateFromDom", "goalModalHtml")
+        self.assertIn("targetValue: $('#goal-target')?.value", form_state)
+        static = self._js_fn(self.js, "bindStatic", "scanNow")
+        for needle in ("refreshTrainingOnDayChange", "visibilitychange", "setInterval(refreshTrainingOnDayChange, 60000)"):
+            self.assertIn(needle, static)
+
+    def test_modal_styles_and_resource_versions(self):
+        for sel in (".goal-dock", ".goal-mini", ".goal-mini-day", ".goal-mini-focus", ".goal-done-tag",
+                    ".goal-modal", ".goal-form-grid", ".goal-target-wrap", ".goal-form-hint",
+                    "@keyframes goal-modal-in", "grid-template-columns: repeat(2, minmax(0, 1fr))"):
+            self.assertIn(sel, self.css)
+        self.assertIn(".goal-mini:focus-visible", self.css)
+        self.assertIn("max-width: 560px", self.css)
+        self.assertIn('id="toast-root" class="toast-root"', self.html, "浮层里的添加/删除提示需要可定位的 toast 容器")
+        versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
+        self.assertEqual(versions, ["20261228-goals", "20261228-goals"])
 
 
 if __name__ == "__main__":
