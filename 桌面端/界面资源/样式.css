@@ -1235,3 +1235,106 @@ input.input::placeholder, textarea.input::placeholder { color: var(--faint); }
   .goal-form-grid { grid-template-columns: minmax(0, 1fr); }
   .goal-mini-focus-meta { white-space: normal; }
 }
+
+/* ------------------------------------------------- 教练示范视频精讲（仅本机） */
+.guide-video { border-color: color-mix(in srgb, var(--accent) 28%, var(--border)); background: linear-gradient(150deg, color-mix(in srgb, var(--accent) 4%, var(--card)) 0%, var(--card) 46%, var(--card-2) 100%); }
+.guide-video .guide-section-head { margin-bottom: 10px; }
+.vb-summary { margin: 0 0 13px; max-width: 1180px; color: var(--body); font-size: 13.5px; line-height: 1.9; }
+.vb-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(136px, 1fr)); gap: 7px; margin-bottom: 10px; }
+.vb-stat { min-width: 0; padding: 8px 10px; border: 1px solid var(--row-border); border-radius: 7px; background: var(--card-2); }
+.vb-stat > span { display: block; color: var(--muted); font-size: 10.5px; line-height: 1.5; }
+.vb-stat > b { display: block; margin-top: 1px; color: var(--text); font: 600 17px/1.4 "Chakra Petch", "Microsoft YaHei UI", sans-serif; }
+.vb-stat > small { display: block; margin-top: 2px; color: var(--muted); font-size: 10px; line-height: 1.55; }
+.vb-bench-section { margin-bottom: 14px; padding: 11px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--card-2); }
+.vb-subhead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 10px; margin-bottom: 8px; }
+.vb-subhead h3 { margin: 0; font-size: 13.5px; }
+.vb-subhead span { color: var(--muted); font-size: 11px; }
+.vb-bench-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
+.vb-bench { min-width: 0; padding: 9px 10px; border: 1px solid var(--row-border); border-radius: 7px; background: var(--card); }
+.vb-bench > span { display: block; color: var(--body-label); font-size: 11px; line-height: 1.5; }
+.vb-bench > b { display: block; margin-top: 2px; color: var(--text); font: 600 18px/1.4 "Chakra Petch", "Microsoft YaHei UI", sans-serif; }
+.vb-bench > small { display: block; margin-top: 2px; color: var(--muted); font-size: 10.5px; line-height: 1.6; }
+.vb-bench-you { border-color: color-mix(in srgb, var(--accent) 42%, var(--border)); background: color-mix(in srgb, var(--accent) 5%, var(--card)); }
+.vb-bench-you > b { color: var(--accent); }
+.vb-bench.is-missing > b { color: var(--faint); }
+.vb-player-layout { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(230px, .85fr); gap: 12px; align-items: stretch; }
+.vb-player { min-width: 0; }
+.vb-player video { display: block; width: 100%; aspect-ratio: 16 / 9; max-height: 58vh; background: #000; border: 1px solid var(--row-border); border-radius: 8px; }
+.vb-missing { display: flex; flex-direction: column; justify-content: center; gap: 5px; min-height: 190px; padding: 18px; border: 1px dashed var(--warn-border); border-radius: 8px; background: var(--warn-bg); color: var(--warn); font-size: 12.5px; line-height: 1.8; }
+.vb-now { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 9px; margin-top: 6px; color: var(--muted); font-size: 11.5px; line-height: 1.65; }
+.vb-now b { color: var(--text); font-weight: 600; }
+.vb-player-hint { margin-left: auto; color: var(--faint); font-size: 10.5px; }
+.vb-timeline { display: flex; flex-direction: column; gap: 4px; max-height: min(58vh, 640px); overflow: auto; padding-right: 2px; }
+.vb-chapter { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; padding: 7px 9px; border: 1px solid transparent; border-left: 2px solid var(--border); border-radius: 0 5px 5px 0; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.vb-chapter:hover { background: var(--hover); }
+.vb-chapter.active { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.vb-ch-time { color: var(--faint); font: 600 9.5px/1.5 "Chakra Petch", sans-serif; letter-spacing: .3px; }
+.vb-ch-title { font-size: 12px; line-height: 1.55; }
+.vb-ch-stage { color: var(--muted); font-size: 10px; line-height: 1.5; }
+.vb-chapters { display: flex; flex-direction: column; gap: 7px; margin-top: 13px; }
+.vb-chapter-card { border: 1px solid var(--row-border); border-radius: 8px; background: var(--card-2); overflow: hidden; }
+.vb-chapter-card summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 9px; padding: 10px 12px; cursor: pointer; list-style: none; }
+.vb-chapter-card summary::-webkit-details-marker { display: none; }
+.vb-num { color: var(--accent); font: 600 11px/1.6 "Chakra Petch", sans-serif; }
+.vb-time { color: var(--faint); font: 600 10px/1.6 "Chakra Petch", sans-serif; }
+.vb-chapter-card summary b { font-size: 13px; font-weight: 600; }
+.vb-stage { margin-left: auto; color: var(--good); font-style: normal; font-size: 10px; border: 1px solid color-mix(in srgb, var(--good) 28%, var(--border)); border-radius: 999px; padding: 0 7px; }
+.vb-caret { color: var(--faint); transition: transform .15s; }
+.vb-chapter-card[open] .vb-caret { transform: rotate(180deg); }
+.vb-chapter-body { padding: 0 14px 13px 38px; }
+.vb-focus { margin: 0 0 9px; color: var(--body); font-size: 13px; line-height: 1.9; white-space: pre-line; overflow-wrap: anywhere; }
+.vb-look-wrap { margin: 0 0 9px; }
+.vb-look-wrap > b { display: block; margin-bottom: 3px; color: var(--body-label); font-size: 11.5px; font-weight: 600; }
+.vb-look { margin: 0; padding-left: 17px; color: var(--body); font-size: 13px; line-height: 1.9; }
+.vb-look li + li { margin-top: 2px; }
+.vb-frames { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; align-items: start; margin: 9px 0; }
+.vb-frame, .vb-compare { margin: 0; min-width: 0; }
+.vb-frame.is-wide { grid-column: 1 / -1; }
+.vb-frame img, .vb-compare img { display: block; width: 100%; height: auto; border: 1px solid var(--row-border); border-radius: 6px; background: #000; }
+.vb-frame figcaption, .vb-compare figcaption { margin-top: 4px; color: var(--body-label); font-size: 11.5px; line-height: 1.7; }
+.vb-frame figcaption b { color: var(--text); font-weight: 600; }
+.vb-practice { margin-top: 10px; padding: 9px 11px; border: 1px solid color-mix(in srgb, var(--good) 24%, var(--border)); border-radius: 7px; background: color-mix(in srgb, var(--good) 5%, transparent); color: var(--body); font-size: 12.5px; line-height: 1.85; }
+.vb-practice > b { margin-right: 8px; color: var(--good); font-size: 11.5px; }
+.vb-practice > span { color: var(--text); font-weight: 600; }
+.vb-practice p { margin: 3px 0 0; }
+.vb-done { color: var(--muted); font-size: 12px; }
+.vb-compare-section { margin-top: 15px; }
+.vb-compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
+.vb-compare-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
+.vb-compare-pair figcaption { margin-top: 3px; font-size: 11px; line-height: 1.6; }
+.vb-compare > b { display: block; margin-top: 6px; font-size: 12.5px; }
+.vb-compare > p { margin: 3px 0 0; color: var(--body); font-size: 12.5px; line-height: 1.85; }
+.vb-personal { margin-top: 14px; padding: 11px 13px; border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border)); border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; background: color-mix(in srgb, var(--accent) 4%, var(--card-2)); }
+.vb-personal > b { display: block; margin-bottom: 4px; color: var(--text); font-size: 13.5px; }
+.vb-personal > p { margin: 0; color: var(--body); font-size: 13px; line-height: 1.9; white-space: pre-line; overflow-wrap: anywhere; }
+.vb-prescription { margin-top: 15px; }
+.vb-rx-note { margin: 0 0 8px; color: var(--body); font-size: 12.5px; line-height: 1.85; }
+.vb-rx-list { display: flex; flex-direction: column; gap: 6px; }
+.vb-rx { padding: 9px 11px; border: 1px solid var(--row-border); border-radius: 7px; background: var(--card-2); }
+.vb-rx-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 10px; font-size: 12.5px; }
+.vb-rx-head .vb-rx-no { color: var(--accent); font: 600 10.5px/1.6 "Chakra Petch", sans-serif; }
+.vb-rx-head b { flex: 1; font-weight: 600; }
+.vb-rx-head > span:last-child { color: var(--accent); font-weight: 600; white-space: nowrap; }
+.vb-rx p { margin: 4px 0 0; color: var(--body); font-size: 12.5px; line-height: 1.85; }
+.vb-limits-wrap { margin-top: 14px; }
+.vb-limits { margin: 0; padding: 9px 12px 9px 29px; border: 1px dashed var(--warn-border); border-radius: 7px; background: var(--warn-bg); color: var(--body); font-size: 12.5px; line-height: 1.85; }
+.vb-limits li + li { margin-top: 4px; }
+.vb-foot { margin: 11px 0 0; color: var(--muted); font-size: 11px; line-height: 1.75; }
+.guide-entry-video { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 7px; padding: 3px 8px; border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border)); border-radius: 6px; background: color-mix(in srgb, var(--accent) 6%, transparent); color: var(--body-label); font-size: 11.5px; line-height: 1.7; }
+.guide-entry-video span { color: var(--accent); font-weight: 600; }
+
+@media (max-width: 1180px) {
+  .vb-player-layout { grid-template-columns: minmax(0, 1fr); }
+  .vb-timeline { max-height: none; flex-direction: row; flex-wrap: wrap; }
+  .vb-chapter { flex: 1 1 210px; }
+  .vb-bench-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .vb-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .vb-bench-grid { grid-template-columns: minmax(0, 1fr); }
+  .vb-chapter-body { padding-left: 12px; }
+  .vb-chapter-card summary .vb-stage { margin-left: 0; }
+  .vb-player-hint { margin-left: 0; }
+  .vb-frames { grid-template-columns: minmax(0, 1fr); }
+  .vb-compare-grid { grid-template-columns: minmax(0, 1fr); }
+}

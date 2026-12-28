@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 from . import 分析 as analytics, 录制 as capture, 数据库 as db, 数据迁移 as datamove, 导入 as importer, 文字识别 as ocr, 路径 as paths, 录像保留 as retention, 时间工具 as timeutil, AI复盘 as ai, 对比复盘 as group_ai, 局内表现 as performance, 训练法 as guides, 动作分析 as action, 教练对照 as coach, 自动复盘 as auto_review
 
-APP_VERSION = "0.6.8"
+APP_VERSION = "0.6.9"
 DEFAULT_PORT = 52731
 _quit_callback: Callable[[], None] | None = None
 _server_ref: "AimLogHTTPServer | None" = None
@@ -417,9 +417,15 @@ def api_plan_delete(conn: sqlite3.Connection, pid: int) -> tuple[int, dict]:
 
 def api_training_guides(conn: sqlite3.Connection, q: dict) -> tuple[int, dict]:
     items, problems = guides.discover_guides()
+    summaries = []
+    for g in items:
+        item = guides.guide_summary(g)
+        breakdown, _err = guides.load_breakdown(g)
+        item["video_breakdown"] = guides.breakdown_summary(breakdown) if breakdown else None
+        summaries.append(item)
     return 200, {
         "ok": True,
-        "guides": [guides.guide_summary(g) for g in items],
+        "guides": summaries,
         "problems": problems,
         # 训练主页的任务投影（只读）：每日处方的今日进度 + 每周清单的本周进度。
         "home": [guides.home_tasks(conn, g) for g in items],
@@ -431,6 +437,7 @@ def api_training_guide_detail(conn: sqlite3.Connection, guide_id: str) -> tuple[
     if guide is None:
         return _error("训练法包不存在或未能加载", 404)
     today = timeutil.now_local().date().isoformat()
+    breakdown, breakdown_error = guides.load_breakdown(guide)
     return 200, {
         "ok": True,
         "guide": guide,
@@ -438,6 +445,8 @@ def api_training_guide_detail(conn: sqlite3.Connection, guide_id: str) -> tuple[
         "tasks": guides.matched_tasks(conn, guide, today),
         "round_options": guides.eligible_rounds(conn, guide),
         "reflections": guides.list_reflections(conn, guide_id),
+        "video_breakdown": guides.public_breakdown(guide, breakdown, conn) if breakdown else None,
+        "video_breakdown_error": breakdown_error,
     }
 
 
@@ -919,6 +928,12 @@ def export_backup(conn: sqlite3.Connection, q: dict) -> tuple[int, bytes, str, s
             for p in sorted(guide_root.glob("*.json")):
                 if p.is_file():
                     zf.write(p, str(Path(guides.GUIDE_DIRNAME) / p.name))
+            # 视频精讲 sidecar 很小，跟训练法一起备份；视频/关键帧不默认放进备份。
+            breakdown_root = guide_root / guides.BREAKDOWN_DIRNAME
+            if breakdown_root.is_dir():
+                for p in sorted(breakdown_root.glob("*.json")):
+                    if p.is_file():
+                        zf.write(p, str(Path(guides.GUIDE_DIRNAME) / guides.BREAKDOWN_DIRNAME / p.name))
         if include_videos:
             media_root = paths.get_data_dir() / "media"
             if media_root.is_dir():
@@ -1035,41 +1050,38 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _serve_media(self, rel: str) -> None:
-        base = paths.get_data_dir().resolve()
-        path = (base / rel).resolve()
-        if not path.is_file() or not path.is_relative_to(base):
-            self.send_error(404)
-            return
-        ctype = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
-        if path.suffix.lower() in (".mp4", ".ts"):
-            ctype = "video/mp4" if path.suffix.lower() == ".mp4" else "video/mp2t"
+    def _serve_path_range(self, path: Path, ctype: str, *, cache: str = "no-store") -> None:
+        """Serve one local file with single-range support (200/206/416), shared by clip/guide media."""
         size = path.stat().st_size
         start, end = 0, size - 1
+        status = 200
         rng = self.headers.get("Range")
         if rng:
-            m = re.match(r"bytes=(\d*)-(\d*)", rng)
-            if m:
+            m = re.match(r"bytes=(\d*)-(\d*)", rng.strip())
+            if m and (m.group(1) or m.group(2)):
                 if m.group(1):
                     start = int(m.group(1))
-                if m.group(2):
-                    end = min(int(m.group(2)), size - 1)
-                if start > end or start >= size:
+                    if m.group(2):
+                        end = min(int(m.group(2)), size - 1)
+                else:
+                    suffix = int(m.group(2))
+                    start = max(0, size - suffix) if suffix > 0 else size
+                if start > end or start >= size or size == 0:
                     self.send_response(416)
                     self.send_header("Content-Range", f"bytes */{size}")
                     self.end_headers()
                     return
-                self.send_response(206)
-                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-            else:
-                self.send_response(200)
-        else:
-            self.send_response(200)
+                status = 206
+        self.send_response(status)
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.send_header("Content-Type", ctype)
         self.send_header("Accept-Ranges", "bytes")
-        self.send_header("Content-Length", str(end - start + 1))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(end - start + 1 if size else 0))
+        self.send_header("Cache-Control", cache)
         self.end_headers()
+        if size == 0:
+            return
         try:
             with path.open("rb") as fh:
                 fh.seek(start)
@@ -1082,6 +1094,53 @@ class Handler(BaseHTTPRequestHandler):
                     remaining -= len(chunk)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def _serve_media(self, rel: str) -> None:
+        # 仅允许数据目录下 media/ 内的对局媒体，避免 ../ 读到数据库、训练法或教练资料。
+        base = (paths.get_data_dir() / "media").resolve()
+        if rel.startswith("media/"):
+            rel = rel[len("media/"):]
+        try:
+            path = (base / rel).resolve()
+        except OSError:
+            self.send_error(404)
+            return
+        if not path.is_file() or not path.is_relative_to(base):
+            self.send_error(404)
+            return
+        ctype = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+        if path.suffix.lower() in (".mp4", ".ts"):
+            ctype = "video/mp4" if path.suffix.lower() == ".mp4" else "video/mp2t"
+        self._serve_path_range(path, ctype)
+
+    def _serve_guide_video(self, guide_id: str) -> None:
+        guide = guides.find_guide(guide_id)
+        if guide is None:
+            self.send_error(404)
+            return
+        breakdown, _err = guides.load_breakdown(guide)
+        path = guides.breakdown_video_path(guide, breakdown) if breakdown else None
+        if path is None:
+            self.send_error(404)
+            return
+        ctype = "video/webm" if path.suffix.lower() == ".webm" else "video/mp4"
+        self._serve_path_range(path, ctype)
+
+    def _serve_guide_frame(self, guide_id: str, name: str) -> None:
+        guide = guides.find_guide(guide_id)
+        breakdown = guides.load_breakdown(guide)[0] if guide else None
+        path = guides.breakdown_frame_path(guide, breakdown, name) if (guide and breakdown) else None
+        if path is None:
+            self.send_error(404)
+            return
+        ctype = {
+            ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+            ".png": "image/png", ".webp": "image/webp",
+        }.get(path.suffix.lower())
+        if not ctype:
+            self.send_error(404)
+            return
+        self._serve_path_range(path, ctype)
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
@@ -1099,6 +1158,14 @@ class Handler(BaseHTTPRequestHandler):
             if not rel.startswith("media/"):
                 rel = "media/" + rel
             self._serve_media(rel)
+            return
+        m = re.fullmatch(r"/api/training-guides/([a-z][a-z0-9_-]{1,39})/video", path)
+        if m:
+            self._serve_guide_video(m.group(1))
+            return
+        m = re.fullmatch(r"/api/training-guides/([a-z][a-z0-9_-]{1,39})/video/frame/([^/]+)", path)
+        if m:
+            self._serve_guide_frame(m.group(1), m.group(2))
             return
         if path == "/api/health":
             self._send_json(200, {"ok": True, "version": APP_VERSION})

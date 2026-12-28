@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import array
+import http.client
 import io
 import inspect
 import re
@@ -1161,6 +1162,338 @@ class TrainingGuideDistributionTests(unittest.TestCase):
         self.assertTrue({"本机资料", "教练资料", "__pycache__", "x.pyc", "log.log"}.issubset(ignored))
         self.assertIn("keep.py", names)
         self.assertNotIn("keep.py", ignored)
+
+
+class VideoBreakdownTests(TempDataCase):
+    """教练示范视频精讲 sidecar：校验、白名单媒体、实时对照、备份与 AI 隔离。"""
+
+    GUIDE_ID = "demo-guide"
+    P_A = "演示项目甲"
+    P_B = "演示项目乙"
+
+    def _pack(self, **overrides):
+        data = {
+            "schema": guides.GUIDE_SCHEMA,
+            "id": self.GUIDE_ID,
+            "version": "demo-1",
+            "title": "演示训练法",
+            "subtitle": "只在本机的演示资料",
+            "summary": "先看清，再移动。",
+            "notice": "不随安装包分发。",
+            "tasks": [
+                {"key": "alpha", "label": "项目甲", "game": "kovaaks", "aliases": [self.P_A], "description": "近目标"},
+                {"key": "beta", "label": "项目乙", "game": "kovaaks", "aliases": [self.P_B], "description": "一次定位"},
+            ],
+            "routine": [{
+                "title": "日常练习",
+                "steps": [
+                    {"kind": "rounds", "task": "alpha", "count": 2, "note": "先确认"},
+                    {"kind": "rest", "text": "休息 5 分钟"},
+                    {"kind": "rounds", "task": "beta", "count": 1},
+                ],
+            }],
+            "review": {"title": "练完回看", "intro": "写下观察。", "steps": ["选一局看"]},
+            "limits": ["看不到鼠标轨迹。"],
+            "sources": ["测试资料"],
+        }
+        data.update(overrides)
+        return data
+
+    def _breakdown(self, **overrides):
+        data = {
+            "schema": guides.BREAKDOWN_SCHEMA,
+            "guide_id": self.GUIDE_ID,
+            "version": "demo-video-1",
+            "title": "演示示范精讲",
+            "subtitle": "看示范，不照抄速度",
+            "summary": "这是一局演示示范。",
+            "task": "alpha",
+            "video": {
+                "file": "demo.mp4", "duration": 12.0, "width": 1280, "height": 720,
+                "fps": 60, "has_audio": True, "poster": "a.jpg", "source": "演示录像",
+            },
+            "stats": [
+                {"label": "最终得分", "value": "12.34", "note": "演示数据"},
+                {"label": "命中率", "value": "90.00%"},
+            ],
+            "benchmarks": [
+                {"label": "参考线", "value": "10–12", "note": "只作参考"},
+                {"label": "你的最好成绩", "kind": "personal_best", "task": "alpha", "note": "实时读取"},
+                {"label": "你最近 2 局中位数", "kind": "recent_median", "task": "alpha", "window": 2, "note": "实时读取"},
+            ],
+            "personal_note": "按你的记录，先练开局。",
+            "chapters": [
+                {"id": "ch-1", "start": 0.0, "end": 5.0, "stage": "起跑", "title": "先站住",
+                 "focus": "前几秒先看清。", "look_for": ["看清", "别抢"],
+                 "frames": [{"file": "a.jpg", "at": 2.0, "label": "图 A", "kind": "key"},
+                            {"file": "b.jpg", "at": 3.0, "label": "图 B", "kind": "handcam"}],
+                 "practice": {"task": "alpha", "rounds": 2, "cue": "只盯确认", "done_when": "回看一局"}},
+                {"id": "ch-2", "start": 5.0, "end": 12.0, "stage": "后段", "title": "别崩",
+                 "focus": "失误后下一枪照常。", "look_for": ["节奏稳住"],
+                 "frames": [{"file": "c.jpg", "at": 6.0, "label": "图 C", "kind": "good"}],
+                 "practice": {"task": "beta", "cue": "只盯下一枪"}},
+            ],
+            "comparisons": [{
+                "title": "看得见与看不见", "left": {"file": "c.jpg", "label": "左"},
+                "right": {"file": "d.jpg", "label": "右"}, "note": "只作观察。",
+            }],
+            "prescription_note": "不增加局数。",
+            "prescription": [
+                {"title": "第一组", "task": "alpha", "rounds": 2, "cue": "先准", "done_when": "回看"},
+                {"title": "第二组", "task": "beta", "rounds": 1, "cue": "稳一点"},
+            ],
+            "limits": ["这是演示，不是你的录像。", "手部机位有裁切。"],
+        }
+        data.update(overrides)
+        return data
+
+    def _install(self, *, sidecar=True, video=True):
+        root = paths.get_data_dir() / guides.GUIDE_DIRNAME
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "演示训练法.json").write_text(json.dumps(self._pack(), ensure_ascii=False), encoding="utf-8")
+        if sidecar:
+            bdir = root / guides.BREAKDOWN_DIRNAME
+            bdir.mkdir(parents=True, exist_ok=True)
+            (bdir / f"{self.GUIDE_ID}.json").write_text(json.dumps(self._breakdown(), ensure_ascii=False), encoding="utf-8")
+        vdir = root / guides.BREAKDOWN_VIDEO_DIR
+        vdir.mkdir(parents=True, exist_ok=True)
+        if video:
+            (vdir / "demo.mp4").write_bytes(bytes(range(256)))
+        fdir = vdir / guides.BREAKDOWN_FRAME_DIR / self.GUIDE_ID
+        fdir.mkdir(parents=True, exist_ok=True)
+        for name in ("a.jpg", "b.jpg", "c.jpg"):
+            (fdir / name).write_bytes(b"frame-" + name.encode())
+        # 对局媒体路径用于验证 /media/ 的权限收紧。
+        clips = paths.get_data_dir() / "media" / "clips"
+        clips.mkdir(parents=True, exist_ok=True)
+        (clips / "demo.mp4").write_bytes(b"clip-bytes")
+
+    def test_validation_errors_and_pack_isolation(self):
+        guide = guides.validate_pack(self._pack())
+        pack = guides.validate_breakdown(self._breakdown(), guide)
+        self.assertEqual(pack["guide_id"], self.GUIDE_ID)
+        self.assertEqual(len(pack["chapters"]), 2)
+        self.assertEqual(pack["benchmarks"][1]["kind"], "personal_best")
+        self.assertEqual(pack["video"]["poster"], "a.jpg")
+        before_fingerprint = ai.guide_fingerprint(guide)
+        self._install()
+        loaded, problems = guides.discover_guides()
+        self.assertEqual([g["id"] for g in loaded], [self.GUIDE_ID])
+        self.assertEqual(problems, [])
+        self.assertNotIn("video_breakdown", loaded[0])
+        self.assertEqual(ai.guide_fingerprint(guides.find_guide(self.GUIDE_ID)), before_fingerprint)
+        self._install(sidecar=False)
+        self.assertEqual(ai.guide_fingerprint(guides.find_guide(self.GUIDE_ID)), before_fingerprint)
+        # validate_pack 仍不保留未知顶层键，精讲不进 guide 内容。
+        with_unknown = guides.validate_pack(self._pack(video_breakdown=self._breakdown()))
+        self.assertNotIn("video_breakdown", with_unknown)
+
+        base = self._breakdown()
+        bad_cases = [
+            ({**base, "schema": "wrong"}, "schema"),
+            ({**base, "guide_id": "other-guide"}, "guide_id"),
+            ({**base, "chapters": []}, "chapters"),
+            ({**base, "chapters": [{**base["chapters"][0], "start": 6.0, "end": 5.0}]}, "start 必须小于 end"),
+            ({**base, "chapters": [
+                base["chapters"][0],
+                {**base["chapters"][1], "start": 4.0},
+            ]}, "重叠"),
+            ({**base, "chapters": [{**base["chapters"][0], "end": 13.0}]}, "必须在"),
+            ({**base, "chapters": [{**base["chapters"][0], "practice": {"task": "nope"}}]}, "task"),
+            ({**base, "video": {**base["video"], "file": "../demo.mp4"}}, "不能含路径"),
+            ({**base, "chapters": [{**base["chapters"][0], "frames": [{"file": "../a.jpg"}]}]}, "不能含路径"),
+            ({**base, "chapters": [{**base["chapters"][0], "frames": [{"file": "a.jpg", "at": 9.0}]}]}, "必须在"),
+            ({**base, "chapters": [{**base["chapters"][0], "frames": [{"file": "a.jpg", "kind": "bad"}]}]}, "kind"),
+            ({**base, "chapters": [{**base["chapters"][0], "frames": [{"file": "a.jpg", "at": True}]}]}, "必须是数字"),
+            ({**base, "benchmarks": [{"label": "x"}]}, "value 不能为空"),
+            ({**base, "benchmarks": [{"label": "x", "kind": "recent_median", "task": "alpha"}]}, "window"),
+            ({**base, "benchmarks": [{"label": "x", "kind": "personal_best", "task": "nope"}]}, "task"),
+            ({**base, "prescription": [{"title": "x", "task": "nope"}]}, "task"),
+            ({**base, "video": {**base["video"], "poster": "poster.exe"}}, "只允许"),
+        ]
+        for raw, message in bad_cases:
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(ValueError, message):
+                    guides.validate_breakdown(raw, guide)
+
+    def test_bad_or_missing_sidecar_does_not_break_guide(self):
+        self._install(sidecar=False)
+        guide = guides.find_guide(self.GUIDE_ID)
+        self.assertEqual(guides.load_breakdown(guide), (None, None))
+        status, detail = service.api_training_guide_detail(self.conn, self.GUIDE_ID)
+        self.assertEqual(status, 200)
+        self.assertIsNone(detail["video_breakdown"])
+        self.assertIsNone(detail["video_breakdown_error"])
+        # 坏 JSON：guide 照常，只是精讲报错且不含绝对路径。
+        bdir = paths.get_data_dir() / guides.GUIDE_DIRNAME / guides.BREAKDOWN_DIRNAME
+        bdir.mkdir(parents=True, exist_ok=True)
+        (bdir / f"{self.GUIDE_ID}.json").write_text("{broken", encoding="utf-8")
+        loaded, err = guides.load_breakdown(guide)
+        self.assertIsNone(loaded)
+        self.assertIn(f"{self.GUIDE_ID}.json", err)
+        self.assertNotIn(str(paths.get_data_dir()), err)
+        status, detail = service.api_training_guide_detail(self.conn, self.GUIDE_ID)
+        self.assertEqual(status, 200)
+        self.assertIsNone(detail["video_breakdown"])
+        self.assertIn("Expecting", detail["video_breakdown_error"])
+        # 结构不合法（guide_id 不符）同样只影响精讲。
+        (bdir / f"{self.GUIDE_ID}.json").write_text(json.dumps({**self._breakdown(), "guide_id": "other"}, ensure_ascii=False), encoding="utf-8")
+        loaded, err = guides.load_breakdown(guide)
+        self.assertIsNone(loaded)
+        self.assertIn("guide_id", err)
+        # 缺视频不阻止精讲与正文显示。
+        (bdir / f"{self.GUIDE_ID}.json").write_text(json.dumps(self._breakdown(), ensure_ascii=False), encoding="utf-8")
+        (paths.get_data_dir() / guides.GUIDE_DIRNAME / guides.BREAKDOWN_VIDEO_DIR / "demo.mp4").unlink()
+        self._install(video=False)
+        status, detail = service.api_training_guide_detail(self.conn, self.GUIDE_ID)
+        self.assertEqual(status, 200)
+        self.assertFalse(detail["video_breakdown"]["available"])
+        self.assertIsNone(detail["video_breakdown"]["video_url"])
+        self.assertIn("a.jpg", detail["video_breakdown"]["frames"])
+
+    def test_api_detail_list_and_live_benchmarks(self):
+        self._install()
+        for i, score in enumerate((50.0, 80.0, 100.0, 70.0)):
+            self.add_round(f"vb:{i}", game="kovaaks", project=self.P_A, score=score, ended=f"2026-12-2{i}T10:00:00+08:00", video=False)
+        self.add_round("vb:b1", game="kovaaks", project=self.P_B, score=60.0, ended="2026-12-24T10:00:00+08:00", video=False)
+        status, listing = service.api_training_guides(self.conn, {})
+        self.assertEqual(status, 200)
+        summary = listing["guides"][0]["video_breakdown"]
+        self.assertEqual((summary["title"], summary["chapter_count"], summary["duration_seconds"]), ("演示示范精讲", 2, 12.0))
+        self.assertNotIn("video_breakdown", listing["home"][0])
+        status, detail = service.api_training_guide_detail(self.conn, self.GUIDE_ID)
+        self.assertEqual(status, 200)
+        vb = detail["video_breakdown"]
+        self.assertTrue(vb["available"])
+        self.assertEqual(vb["video_url"], f"/api/training-guides/{self.GUIDE_ID}/video")
+        self.assertEqual(vb["frames"]["a.jpg"], f"/api/training-guides/{self.GUIDE_ID}/video/frame/a.jpg")
+        self.assertNotIn("d.jpg", vb["frames"])  # 文件不存在时不发 URL
+        by_label = {b["label"]: b for b in vb["benchmarks"]}
+        self.assertEqual(by_label["参考线"]["value"], "10–12")
+        self.assertEqual(by_label["你的最好成绩"]["value"], "100.00")
+        self.assertEqual(by_label["你最近 2 局中位数"]["value"], "85.00")
+        self.assertFalse(by_label["你的最好成绩"]["missing"])
+        dumped = json.dumps(detail, ensure_ascii=False)
+        self.assertNotIn(str(paths.get_data_dir()), dumped)
+        # 删除视频后降级：章节仍在，只是不可播放。
+        (paths.get_data_dir() / guides.GUIDE_DIRNAME / guides.BREAKDOWN_VIDEO_DIR / "demo.mp4").unlink()
+        status, detail = service.api_training_guide_detail(self.conn, self.GUIDE_ID)
+        self.assertFalse(detail["video_breakdown"]["available"])
+        self.assertIsNone(detail["video_breakdown"]["video_url"])
+        self.assertEqual(len(detail["video_breakdown"]["chapters"]), 2)
+
+    def test_backup_contains_sidecar_but_not_coach_media(self):
+        self._install()
+        status, data, _ctype, _name = service.export_backup(self.conn, {})
+        self.assertEqual(status, 200)
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            names = set(zf.namelist())
+        self.assertIn(f"{guides.GUIDE_DIRNAME}/演示训练法.json", names)
+        self.assertIn(f"{guides.GUIDE_DIRNAME}/{guides.BREAKDOWN_DIRNAME}/{self.GUIDE_ID}.json", names)
+        self.assertNotIn(f"{guides.GUIDE_DIRNAME}/{guides.BREAKDOWN_VIDEO_DIR}/demo.mp4", names)
+        self.assertFalse(any("精讲图" in n for n in names))
+
+    def test_media_endpoints_range_and_allowlist(self):
+        self._install()
+        old_ref = service._server_ref
+        with mock.patch.dict(os.environ, {"AIMLOG_PORT": "0"}):
+            srv = service.create_server()
+        port = srv.server_address[1]
+        thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        client = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
+
+        def get(path, headers=None):
+            client.request("GET", path, headers=headers or {})
+            resp = client.getresponse()
+            body = resp.read()
+            return resp.status, dict(resp.getheaders()), body
+
+        video = bytes(range(256))
+        try:
+            for _ in range(80):
+                try:
+                    status, _h, _b = get("/api/health")
+                    if status == 200:
+                        break
+                except (ConnectionError, OSError):
+                    time.sleep(0.05)
+            else:
+                self.fail("临时 HTTP 服务未启动")
+            status, headers, body = get(f"/api/training-guides/{self.GUIDE_ID}/video")
+            self.assertEqual(status, 200)
+            self.assertEqual(headers.get("Content-Type"), "video/mp4")
+            self.assertEqual(headers.get("Accept-Ranges"), "bytes")
+            self.assertEqual(body, video)
+            status, headers, body = get(f"/api/training-guides/{self.GUIDE_ID}/video", {"Range": "bytes=4-11"})
+            self.assertEqual(status, 206)
+            self.assertEqual(headers.get("Content-Range"), "bytes 4-11/256")
+            self.assertEqual(body, video[4:12])
+            status, headers, body = get(f"/api/training-guides/{self.GUIDE_ID}/video", {"Range": "bytes=-8"})
+            self.assertEqual(status, 206)
+            self.assertEqual(body, video[-8:])
+            self.assertEqual(headers.get("Content-Range"), "bytes 248-255/256")
+            status, headers, _body = get(f"/api/training-guides/{self.GUIDE_ID}/video", {"Range": "bytes=9999-"})
+            self.assertEqual(status, 416)
+            self.assertEqual(headers.get("Content-Range"), "bytes */256")
+            status, headers, body = get(f"/api/training-guides/{self.GUIDE_ID}/video/frame/a.jpg")
+            self.assertEqual((status, headers.get("Content-Type")), (200, "image/jpeg"))
+            self.assertEqual(body, b"frame-a.jpg")
+            self.assertEqual(get(f"/api/training-guides/{self.GUIDE_ID}/video/frame/nope.jpg")[0], 404)
+            self.assertEqual(get(f"/api/training-guides/{self.GUIDE_ID}/video/frame/..%2Fdemo.mp4")[0], 404)
+            self.assertEqual(get("/api/training-guides/missing/video")[0], 404)
+            # 收紧后的 /media/：旧 URL 两种形态都工作，但不能读到数据目录其它文件。
+            for path in ("/media/media/clips/demo.mp4", "/media/clips/demo.mp4"):
+                status, _headers, body = get(path)
+                self.assertEqual((status, body), (200, b"clip-bytes"))
+            status, headers, body = get("/media/media/clips/demo.mp4", {"Range": "bytes=0-3"})
+            self.assertEqual((status, body), (206, b"clip"))
+            self.assertEqual(get("/media/%2e%2e/aimlog.db")[0], 404)
+            self.assertEqual(get("/media/media/%2e%2e/aimlog.db")[0], 404)
+        finally:
+            client.close()
+            srv.shutdown()
+            srv.server_close()
+            thread.join(timeout=5)
+            service._server_ref = old_ref
+
+    def test_assets_are_allowlisted(self):
+        self._install()
+        guide = guides.find_guide(self.GUIDE_ID)
+        breakdown, err = guides.load_breakdown(guide)
+        self.assertIsNone(err)
+        self.assertIsNotNone(guides.breakdown_video_path(guide, breakdown))
+        self.assertIsNotNone(guides.breakdown_frame_path(guide, breakdown, "a.jpg"))
+        self.assertIsNone(guides.breakdown_frame_path(guide, breakdown, "nope.jpg"))
+        self.assertIsNone(guides.breakdown_frame_path(guide, breakdown, "../demo.mp4"))
+        self.assertIsNone(guides.breakdown_frame_path(guide, breakdown, "..\\demo.mp4"))
+        # 其它 guide 的帧目录即使同名文件存在也不能跨取。
+        other = paths.get_data_dir() / guides.GUIDE_DIRNAME / guides.BREAKDOWN_VIDEO_DIR / guides.BREAKDOWN_FRAME_DIR / "other-guide"
+        other.mkdir(parents=True, exist_ok=True)
+        (other / "a.jpg").write_bytes(b"other")
+        self.assertEqual(guides.breakdown_frame_path(guide, breakdown, "a.jpg").read_bytes(), b"frame-a.jpg")
+
+
+class VideoBreakdownUiTests(unittest.TestCase):
+    def test_ui_wiring_and_styles(self):
+        root = Path(__file__).resolve().parents[1]
+        js = (root / "界面资源" / "界面.js").read_text(encoding="utf-8")
+        css = (root / "界面资源" / "样式.css").read_text(encoding="utf-8")
+        html = (root / "界面资源" / "首页.html").read_text(encoding="utf-8")
+        for needle in (
+            "function guideVideoBreakdownHtml(vb, taskLabel)", "function bindGuideVideo()",
+            "guideVideoBreakdownHtml(data.video_breakdown, taskLabel)", "bindGuideVideo();",
+            "data.video_breakdown_error", "data-vb-start", "timeupdate", "currentTime",
+            "guide-entry-video", "g.video_breakdown", "<video id=\"guide-video\" controls preload=\"metadata\"",
+        ):
+            self.assertIn(needle, js)
+        self.assertNotIn("autoplay", js[js.index("function guideVideoBreakdownHtml"):js.index("async function renderTrainingGuide")])
+        self.assertIn('class="vb-timeline"', js)
+        for needle in (".guide-video {", ".vb-player-layout {", ".vb-timeline {", ".vb-chapter-card {",
+                       ".vb-frames {", ".vb-compare {", ".vb-practice {", ".vb-missing {", ".guide-entry-video {"):
+            self.assertIn(needle, css)
+        self.assertIn("--body", css[css.index(".vb-summary"):css.index(".vb-summary") + 200])
+        self.assertEqual(html.count("?v=20261228-videoguide"), 2)
 
 
 class RawInputActionTests(TempDataCase):
@@ -6186,7 +6519,7 @@ class ConclusionFirstReviewTests(unittest.TestCase):
         self.assertIn(".review-limits > summary", self.css)
         self.assertIn("border-left: 3px solid var(--accent)", self.css)
         versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
-        self.assertEqual(versions, ["20261228-goals", "20261228-goals"])
+        self.assertEqual(versions, ["20261228-videoguide", "20261228-videoguide"])
 
 
 class LongCopyContrastTests(unittest.TestCase):
@@ -6448,7 +6781,7 @@ class AutoReviewUiTests(unittest.TestCase):
         self.assertIn("-webkit-line-clamp: 2", self.css)
         self.assertIn("grid-template-columns: repeat(6, minmax(0, 1fr))", self.css)
         versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
-        self.assertEqual(versions, ["20261228-goals", "20261228-goals"])
+        self.assertEqual(versions, ["20261228-videoguide", "20261228-videoguide"])
 
 
 class ExtremeTagColorTests(unittest.TestCase):
@@ -6499,7 +6832,7 @@ class ExtremeTagColorTests(unittest.TestCase):
         self.assertTrue(plain)
         self.assertTrue(all("最低" not in text for text in plain), plain)
         versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
-        self.assertEqual(versions, ["20261228-goals", "20261228-goals"])
+        self.assertEqual(versions, ["20261228-videoguide", "20261228-videoguide"])
 
 
 class GoalTests(TempDataCase):
@@ -6843,7 +7176,7 @@ class GoalUiTests(unittest.TestCase):
         self.assertIn("max-width: 560px", self.css)
         self.assertIn('id="toast-root" class="toast-root"', self.html, "浮层里的添加/删除提示需要可定位的 toast 容器")
         versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
-        self.assertEqual(versions, ["20261228-goals", "20261228-goals"])
+        self.assertEqual(versions, ["20261228-videoguide", "20261228-videoguide"])
 
 
 if __name__ == "__main__":

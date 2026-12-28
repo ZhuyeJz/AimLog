@@ -1386,6 +1386,121 @@ function guideReflectionRoundHtml(label, r) {
   </button>`;
 }
 
+/* 教练示范视频精讲：只在本机训练法旁出现 sidecar 时渲染；不参与 AI 证据/指纹。 */
+function vbClock(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function guideVideoBreakdownHtml(vb, taskLabel) {
+  if (!vb || !Array.isArray(vb.chapters) || !vb.chapters.length) return '';
+  const frames = vb.frames || {};
+  const frameImg = (name, alt = '') => frames[name] ? `<img loading="lazy" src="${esc(frames[name])}" alt="${esc(alt)}">` : '';
+  const video = vb.video || {};
+  const stats = (vb.stats || []).length ? `<div class="vb-stats">${vb.stats.map(s => `
+    <div class="vb-stat"><span>${esc(s.label)}</span><b>${esc(s.value)}</b>${s.note ? `<small>${esc(s.note)}</small>` : ''}</div>`).join('')}</div>` : '';
+  const benchmarks = (vb.benchmarks || []).length ? `<div class="vb-bench-section"><div class="vb-subhead"><h3>这张示范，对照你的记录</h3><span>打开时实时读取本机已确认分数</span></div><div class="vb-bench-grid">${vb.benchmarks.map(b => `
+    <div class="vb-bench${b.kind ? ' vb-bench-you' : ''}${b.missing ? ' is-missing' : ''}"><span>${esc(b.label)}${b.kind ? ' · 你' : ''}</span><b>${esc(b.value || '—')}</b>${b.note ? `<small>${esc(b.note)}</small>` : ''}</div>`).join('')}</div></div>` : '';
+  const chapters = vb.chapters.map((ch, ci) => ({ ch, no: String(ci + 1).padStart(2, '0'), time: `${vbClock(ch.start)}–${vbClock(ch.end)}` }));
+  const timeline = chapters.map(({ ch, no, time }) => `
+    <button type="button" class="vb-chapter" data-vb-start="${ch.start}" data-vb-end="${ch.end}" data-vb-card="vb-${esc(ch.id)}" data-vb-title="${esc(no + ' ' + ch.title)}" title="跳到 ${esc(time)}">
+      <span class="vb-ch-time">${esc(time)}</span><span class="vb-ch-title">${esc(no)} · ${esc(ch.title)}</span><span class="vb-ch-stage">${esc(ch.stage || '')}</span>
+    </button>`).join('');
+  const cards = chapters.map(({ ch, no, time }, i) => {
+    const framesHtml = (ch.frames || []).filter(f => frameImg(f.file)).map(f => `
+      <figure class="vb-frame${f.kind === 'strip' ? ' is-wide' : ''}">${frameImg(f.file, f.label || ch.title)}<figcaption>${f.at !== null && f.at !== undefined ? `<b>${esc(vbClock(f.at))}</b> · ` : ''}${esc(f.label || '')}</figcaption></figure>`).join('');
+    const practice = ch.practice ? `
+      <div class="vb-practice"><b>下一局只盯</b><span>${esc(taskLabel(ch.practice.task))}${ch.practice.rounds ? ` × ${ch.practice.rounds} 局` : ''}</span>${ch.practice.cue ? `<p>${esc(ch.practice.cue)}</p>` : ''}${ch.practice.done_when ? `<p class="vb-done">自检：${esc(ch.practice.done_when)}</p>` : ''}</div>` : '';
+    return `
+      <details class="vb-chapter-card" id="vb-${esc(ch.id)}" data-vb-start="${ch.start}" data-vb-end="${ch.end}"${i === 0 ? ' open' : ''}>
+        <summary><span class="vb-num">${esc(no)}</span><span class="vb-time">${esc(time)}</span><b>${esc(ch.title)}</b>${ch.stage ? `<em class="vb-stage">${esc(ch.stage)}</em>` : ''}<span class="vb-caret" aria-hidden="true">⌄</span></summary>
+        <div class="vb-chapter-body">
+          ${ch.focus ? `<p class="vb-focus">${esc(ch.focus)}</p>` : ''}
+          ${(ch.look_for || []).length ? `<div class="vb-look-wrap"><b>看什么</b><ul class="vb-look">${ch.look_for.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+          ${framesHtml ? `<div class="vb-frames">${framesHtml}</div>` : ''}
+          ${practice}
+        </div>
+      </details>`;
+  }).join('');
+  const comparisons = (vb.comparisons || []).length ? `
+    <div class="vb-compare-section"><div class="vb-subhead"><h3>关键帧对比：看得见与看不见</h3><span>只作观察，不作发力/按键证据</span></div>
+      <div class="vb-compare-grid">${vb.comparisons.map(c => `
+        <figure class="vb-compare">
+          <div class="vb-compare-pair"><div>${frameImg(c.left.file, c.left.label || '')}<figcaption>${esc(c.left.label || '')}</figcaption></div><div>${frameImg(c.right.file, c.right.label || '')}<figcaption>${esc(c.right.label || '')}</figcaption></div></div>
+          <b>${esc(c.title)}</b>${c.note ? `<p>${esc(c.note)}</p>` : ''}
+        </figure>`).join('')}</div></div>` : '';
+  const personal = vb.personal_note ? `<div class="vb-personal"><b>按你的记录，先这样练</b><p>${esc(vb.personal_note)}</p></div>` : '';
+  const rx = (vb.prescription || []).length ? `
+    <div class="vb-prescription" id="guide-video-rx"><div class="vb-subhead"><h3>照练处方</h3><span>不改教练局数，只分配每一次的注意力</span></div>
+      ${vb.prescription_note ? `<p class="vb-rx-note">${esc(vb.prescription_note)}</p>` : ''}
+      <div class="vb-rx-list">${vb.prescription.map((p, i) => `
+        <div class="vb-rx"><div class="vb-rx-head"><span class="vb-rx-no">${String(i + 1).padStart(2, '0')}</span><b>${esc(p.title)}</b><span>${esc(taskLabel(p.task))}${p.rounds ? ` × ${p.rounds} 局` : ''}</span></div>${p.cue ? `<p>${esc(p.cue)}</p>` : ''}${p.done_when ? `<p class="vb-done">自检：${esc(p.done_when)}</p>` : ''}</div>`).join('')}</div></div>` : '';
+  const limits = (vb.limits || []).length ? `<div class="vb-limits-wrap"><div class="vb-subhead"><h3>读之前先知道</h3></div><ul class="vb-limits">${vb.limits.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '';
+  const first = chapters[0];
+  const player = vb.video_url
+    ? `<video id="guide-video" controls preload="metadata" playsinline${vb.available && video.poster && frames[video.poster] ? ` poster="${esc(frames[video.poster])}"` : ''}><source src="${esc(vb.video_url)}" type="${String(video.file || '').toLowerCase().endsWith('.webm') ? 'video/webm' : 'video/mp4'}"></video>`
+    : `<div class="vb-missing"><b>视频文件还没放到本机资料目录</b><br><span>把 ${esc(video.file || '视频')} 放到数据目录的「教练资料\\视频\\」后刷新本页；下面的章节要点仍可阅读。</span></div>`;
+  return `
+    <section class="card card-pad guide-section guide-video" id="guide-video-breakdown" aria-label="教练示范精讲">
+      <div class="guide-section-head">
+        <div><div class="guide-side-kicker">00 / 先看示范</div><h2>教练示范精讲</h2><div class="card-sub">${esc([vb.title, vb.subtitle].filter(Boolean).join(' · '))}</div></div>
+        <span class="guide-count-pill">${chapters.length} 章 · ${esc(vbClock(video.duration))} · 仅本机</span>
+      </div>
+      ${vb.summary ? `<p class="vb-summary">${esc(vb.summary)}</p>` : ''}
+      ${stats}
+      ${benchmarks}
+      <div class="vb-player-layout">
+        <div class="vb-player">${player}<div class="vb-now">当前章节：<b class="vb-now-title">${esc(first.no + ' ' + first.ch.title)}</b><span class="vb-player-hint">点右侧章节目录跳转；视频无口播。</span></div></div>
+        <nav class="vb-timeline" aria-label="精讲章节目录">${timeline}</nav>
+      </div>
+      <div class="vb-chapters">${cards}</div>
+      ${comparisons}
+      ${personal}
+      ${rx}
+      ${limits}
+      <p class="vb-foot">示范视频与精讲只保存在本机教练资料，不随安装包分发，也不会自动发送给 AI；视频没有口播，讲解来自画面、HUD、手部机位与逐局数据。画面字幕只有直播叠加文字，未当作教学原话引用。</p>
+    </section>`;
+}
+
+function bindGuideVideo() {
+  const video = $('#guide-video');
+  const buttons = $$('.vb-chapter');
+  const cards = $$('.vb-chapter-card');
+  if (!buttons.length) return;
+  const now = $('.vb-now-title');
+  let active = '';
+  const setActive = t => {
+    let cur = null;
+    buttons.forEach(b => {
+      const on = t >= Number(b.dataset.vbStart) && t < Number(b.dataset.vbEnd);
+      b.classList.toggle('active', on);
+      if (on) cur = b;
+    });
+    buttons.forEach(b => { if (!cur && b === buttons[buttons.length - 1] && t >= Number(b.dataset.vbEnd)) { b.classList.add('active'); cur = b; } });
+    if (cur && cur.dataset.vbTitle !== active) { active = cur.dataset.vbTitle; if (now) now.textContent = active; }
+  };
+  const seek = (start, cardId) => {
+    if (video) {
+      try { video.currentTime = Math.max(0, Number(start) + 0.01); } catch (e) {}
+      video.play().catch(() => {});
+    }
+    setActive(Number(start));
+    if (cardId) {
+      cards.forEach(c => { if (c.id !== cardId) c.open = false; });
+      const c = document.getElementById(cardId); if (c) c.open = true;
+    }
+  };
+  buttons.forEach(b => b.addEventListener('click', () => seek(b.dataset.vbStart, b.dataset.vbCard)));
+  cards.forEach(card => {
+    const sum = card.querySelector('summary');
+    sum?.addEventListener('click', () => { if (!card.open && video) { try { video.currentTime = Number(card.dataset.vbStart) + 0.01; } catch (e) {} video.play().catch(() => {}); } });
+  });
+  video?.addEventListener('timeupdate', () => setActive(video.currentTime));
+  video?.addEventListener('loadedmetadata', () => setActive(video.currentTime));
+  video?.addEventListener('error', () => { if (now) now.textContent = '视频加载失败：检查 教练资料\\视频\\ 下的文件是否完整'; });
+  setActive(video ? video.currentTime : 0);
+}
+
 async function renderTrainingGuide(id) {
   const data = await api('/api/training-guides/' + encodeURIComponent(id));
   if (state.training.guideId !== id) return;
@@ -1478,6 +1593,8 @@ async function renderTrainingGuide(id) {
       ${g.summary ? `<p class="guide-hero-summary">${esc(g.summary)}</p>` : ''}
       ${g.notice ? `<div class="guide-notice">${esc(g.notice)}</div>` : ''}
     </section>
+    ${data.video_breakdown_error ? `<div class="guide-problem" role="status">视频精讲未加载：${esc(data.video_breakdown_error)}</div>` : ''}
+    ${guideVideoBreakdownHtml(data.video_breakdown, taskLabel)}
     <div class="guide-layout">
       <div class="guide-main">
         <section class="card card-pad guide-section">
@@ -1576,6 +1693,7 @@ async function renderTrainingGuide(id) {
       await renderTrainingGuide(id);
     } catch (err) { toast(err.message, 'error'); btn.disabled = false; btn.textContent = rid ? '保存修改' : '保存这次复盘'; }
   });
+  bindGuideVideo();
 }
 
 /* 训练法任务投到训练主页：每日处方（今日进度）与每周清单（本周进度）。只读派生，不写 goals/plans。 */
@@ -1676,8 +1794,8 @@ async function renderTraining() {
   const guideEntries = (guideData.guides || []).map(g => `
     <section class="guide-entry">
       <div class="guide-entry-tag"><span class="guide-match-dot"></span>仅本机 · 训练法</div>
-      <div class="guide-entry-copy"><h2>${esc(g.title)}</h2>${g.subtitle ? `<div class="guide-entry-sub">${esc(g.subtitle)}</div>` : ''}${g.summary ? `<p>${esc(g.summary)}</p>` : ''}</div>
-      <button type="button" class="btn primary guide-entry-open" data-open-guide="${esc(g.id)}">打开训练法 →</button>
+      <div class="guide-entry-copy"><h2>${esc(g.title)}</h2>${g.subtitle ? `<div class="guide-entry-sub">${esc(g.subtitle)}</div>` : ''}${g.summary ? `<p>${esc(g.summary)}</p>` : ''}${g.video_breakdown ? `<div class="guide-entry-video"><span>▶ 教练示范精讲</span>${esc(g.video_breakdown.title)} · ${g.video_breakdown.chapter_count} 章 · ${esc(vbClock(g.video_breakdown.duration_seconds))}</div>` : ''}</div>
+      <button type="button" class="btn primary guide-entry-open" data-open-guide="${esc(g.id)}">${g.video_breakdown ? '看示范精讲 →' : '打开训练法 →'}</button>
     </section>`).join('');
   const guideProblems = (guideData.problems || []).length ? `<div class="guide-problem" role="status">有本地训练法包未能加载：${guideData.problems.map(esc).join('；')}</div>` : '';
   $('#view').innerHTML = `

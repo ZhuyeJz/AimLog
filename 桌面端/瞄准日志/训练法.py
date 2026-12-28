@@ -9,7 +9,9 @@ import json
 import logging
 import re
 import sqlite3
+import statistics
 import unicodedata
+import urllib.parse
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,23 @@ _GUIDE_GAMES = ("kovaaks", "aimlabs")
 _MAX_GOOD = 500
 _MAX_BAD = 500
 _MAX_CUE = 200
+
+# 教练示范视频精讲：独立 sidecar，不进训练法包、不进 AI 证据/指纹。
+BREAKDOWN_SCHEMA = "aimlog.video_breakdown.v1"
+BREAKDOWN_DIRNAME = "视频精讲"
+BREAKDOWN_VIDEO_DIR = "视频"
+BREAKDOWN_FRAME_DIR = "精讲图"
+MAX_BREAKDOWN_BYTES = 128 * 1024
+MAX_BREAKDOWN_CHAPTERS = 16
+MAX_BREAKDOWN_FRAMES = 24
+MAX_BREAKDOWN_FRAMES_PER_CHAPTER = 4
+MAX_BREAKDOWN_COMPARISONS = 6
+MAX_BREAKDOWN_PRESCRIPTION = 8
+MAX_BREAKDOWN_BENCHMARKS = 6
+_BREAKDOWN_VIDEO_EXTS = (".mp4", ".webm")
+_BREAKDOWN_IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
+_BREAKDOWN_FRAME_KINDS = ("key", "good", "issue", "handcam", "strip")
+_BREAKDOWN_BENCHMARK_KINDS = ("personal_best", "recent_median")
 
 
 def _text(value: Any, field: str, max_len: int, *, required: bool = True, multiline: bool = False) -> str:
@@ -338,6 +357,415 @@ def guide_summary(guide: dict[str, Any]) -> dict[str, Any]:
 def find_guide(guide_id: str, data_dir: str | Path | None = None) -> dict[str, Any] | None:
     guides, _ = discover_guides(data_dir)
     return next((g for g in guides if g["id"] == guide_id), None)
+
+
+def _breakdown_dirs(data_dir: str | Path | None = None) -> tuple[Path, Path]:
+    root = (Path(data_dir) if data_dir is not None else paths.get_data_dir(create=False)) / GUIDE_DIRNAME
+    return root / BREAKDOWN_DIRNAME, root / BREAKDOWN_VIDEO_DIR
+
+
+def _number(value: Any, field: str, *, minimum: float = 0.0, maximum: float = 3600.0) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field} 必须是数字")
+    out = float(value)
+    if out != out or out in (float("inf"), float("-inf")):
+        raise ValueError(f"{field} 必须是有限数字")
+    if out < minimum or out > maximum:
+        raise ValueError(f"{field} 必须在 {minimum}–{maximum} 之间")
+    return round(out, 3)
+
+
+def _asset_name(value: Any, field: str, exts: tuple[str, ...]) -> str:
+    """只接受纯文件名；禁止路径分隔符、控制字符、隐藏/相对名与未允许的扩展名。"""
+    name = _text(value, field, 80)
+    if "/" in name or "\\" in name or ":" in name or name in (".", ".."):
+        raise ValueError(f"{field} 只能是文件名，不能含路径")
+    if name.startswith(".") or ".." in name or any(ord(c) < 32 for c in name):
+        raise ValueError(f"{field} 文件名无效")
+    if Path(name).suffix.lower() not in exts:
+        raise ValueError(f"{field} 只允许 {'/'.join(exts)}")
+    return name
+
+
+def _validate_breakdown_practice(raw: Any, field: str, task_keys: set[str] | None) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ValueError(f"{field} 必须是对象")
+    task = _text(raw.get("task"), f"{field}.task", 30)
+    if not _TASK_KEY_RE.fullmatch(task):
+        raise ValueError(f"{field}.task 无效")
+    if task_keys is not None and task not in task_keys:
+        raise ValueError(f"{field}.task 不在训练法包 tasks 中")
+    rounds = raw.get("rounds")
+    if rounds is not None:
+        if isinstance(rounds, bool) or not isinstance(rounds, int) or not 1 <= rounds <= 99:
+            raise ValueError(f"{field}.rounds 必须是 1–99 的整数")
+    return {
+        "task": task,
+        "rounds": rounds,
+        "cue": _text(raw.get("cue"), f"{field}.cue", 180, required=False, multiline=True),
+        "done_when": _text(raw.get("done_when"), f"{field}.done_when", 240, required=False, multiline=True),
+    }
+
+
+def _validate_breakdown_frame(raw: Any, field: str) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ValueError(f"{field} 必须是对象")
+    kind = raw.get("kind")
+    if kind not in (None, "") and kind not in _BREAKDOWN_FRAME_KINDS:
+        raise ValueError(f"{field}.kind 无效")
+    return {
+        "file": _asset_name(raw.get("file"), f"{field}.file", _BREAKDOWN_IMAGE_EXTS),
+        "at": _number(raw["at"], f"{field}.at") if raw.get("at") is not None else None,
+        "label": _text(raw.get("label"), f"{field}.label", 140, required=False),
+        "kind": kind or None,
+    }
+
+
+def _validate_breakdown_stats(raw: Any) -> list[dict[str, str]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > 8:
+        raise ValueError("stats 必须是最多 8 项的列表")
+    out: list[dict[str, str]] = []
+    for i, item in enumerate(raw):
+        label = f"stats[{i + 1}]"
+        if not isinstance(item, dict):
+            raise ValueError(f"{label} 必须是对象")
+        out.append({
+            "label": _text(item.get("label"), f"{label}.label", 28),
+            "value": _text(item.get("value"), f"{label}.value", 28),
+            "note": _text(item.get("note"), f"{label}.note", 100, required=False),
+        })
+    return out
+
+
+def _validate_breakdown_benchmarks(raw: Any, task_keys: set[str] | None) -> list[dict[str, Any]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_BREAKDOWN_BENCHMARKS:
+        raise ValueError(f"benchmarks 必须是最多 {MAX_BREAKDOWN_BENCHMARKS} 项的列表")
+    out: list[dict[str, Any]] = []
+    for i, item in enumerate(raw):
+        label = f"benchmarks[{i + 1}]"
+        if not isinstance(item, dict):
+            raise ValueError(f"{label} 必须是对象")
+        kind = _text(item.get("kind"), f"{label}.kind", 20, required=False)
+        if kind and kind not in _BREAKDOWN_BENCHMARK_KINDS:
+            raise ValueError(f"{label}.kind 无效")
+        value = _text(item.get("value"), f"{label}.value", 28, required=False)
+        task = _text(item.get("task"), f"{label}.task", 30, required=False)
+        window: int | None = None
+        if kind:
+            if not task:
+                raise ValueError(f"{label}.task 不能为空")
+            if not _TASK_KEY_RE.fullmatch(task):
+                raise ValueError(f"{label}.task 无效")
+            if task_keys is not None and task not in task_keys:
+                raise ValueError(f"{label}.task 不在训练法包 tasks 中")
+            if kind == "recent_median":
+                raw_window = item.get("window")
+                if isinstance(raw_window, bool) or not isinstance(raw_window, int) or not 2 <= raw_window <= 100:
+                    raise ValueError(f"{label}.window 必须是 2–100 的整数")
+                window = raw_window
+        elif not value:
+            raise ValueError(f"{label}.value 不能为空")
+        out.append({
+            "label": _text(item.get("label"), f"{label}.label", 44),
+            "value": value,
+            "kind": kind or None,
+            "task": task,
+            "window": window,
+            "note": _text(item.get("note"), f"{label}.note", 110, required=False),
+        })
+    return out
+
+
+def validate_breakdown(raw: Any, guide: dict[str, Any] | None = None) -> dict[str, Any]:
+    """校验一份可选的教练示范精讲 sidecar；与训练法包分离，不影响 guide 指纹或 AI 证据。"""
+    if not isinstance(raw, dict):
+        raise ValueError("视频精讲必须是 JSON 对象")
+    if raw.get("schema") != BREAKDOWN_SCHEMA:
+        raise ValueError(f"schema 必须是 {BREAKDOWN_SCHEMA}")
+    guide_id = _text(raw.get("guide_id"), "guide_id", 40)
+    if not _ID_RE.fullmatch(guide_id):
+        raise ValueError("guide_id 只能使用小写字母、数字、下划线和连字符")
+    task_keys: set[str] | None = None
+    if guide is not None:
+        if guide_id != guide.get("id"):
+            raise ValueError(f"guide_id 与训练法包不一致（训练法 id={guide.get('id')}）")
+        task_keys = {t["key"] for t in (guide.get("tasks") or [])}
+
+    video_raw = raw.get("video")
+    if not isinstance(video_raw, dict):
+        raise ValueError("video 必须是对象")
+    duration = _number(video_raw.get("duration"), "video.duration", minimum=1.0, maximum=3600.0)
+    video: dict[str, Any] = {
+        "file": _asset_name(video_raw.get("file"), "video.file", _BREAKDOWN_VIDEO_EXTS),
+        "duration": duration,
+        "width": None,
+        "height": None,
+        "fps": None,
+        "has_audio": None,
+        "poster": None,
+        "source": _text(video_raw.get("source"), "video.source", 360, required=False, multiline=True),
+    }
+    for key in ("width", "height"):
+        if video_raw.get(key) is not None:
+            v = video_raw[key]
+            if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 10000:
+                raise ValueError(f"video.{key} 必须是 1–10000 的整数")
+            video[key] = v
+    if video_raw.get("fps") is not None:
+        fps = video_raw["fps"]
+        if isinstance(fps, bool) or not isinstance(fps, (int, float)) or not 1 <= fps <= 240:
+            raise ValueError("video.fps 必须在 1–240 之间")
+        video["fps"] = round(float(fps), 2)
+    if video_raw.get("has_audio") is not None:
+        if not isinstance(video_raw["has_audio"], bool):
+            raise ValueError("video.has_audio 必须是布尔值")
+        video["has_audio"] = video_raw["has_audio"]
+    if video_raw.get("poster") is not None:
+        video["poster"] = _asset_name(video_raw["poster"], "video.poster", _BREAKDOWN_IMAGE_EXTS)
+
+    task = _text(raw.get("task"), "task", 30, required=False)
+    if task:
+        if not _TASK_KEY_RE.fullmatch(task):
+            raise ValueError("task 无效")
+        if task_keys is not None and task not in task_keys:
+            raise ValueError("task 不在训练法包 tasks 中")
+
+    chapters_raw = raw.get("chapters")
+    if not isinstance(chapters_raw, list) or not 1 <= len(chapters_raw) <= MAX_BREAKDOWN_CHAPTERS:
+        raise ValueError(f"chapters 必须包含 1–{MAX_BREAKDOWN_CHAPTERS} 章")
+    chapters: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    frame_names: list[str] = []
+    if video["poster"]:
+        frame_names.append(video["poster"])
+    prev_end = 0.0
+    for i, item in enumerate(chapters_raw):
+        label = f"chapters[{i + 1}]"
+        if not isinstance(item, dict):
+            raise ValueError(f"{label} 必须是对象")
+        cid = _text(item.get("id"), f"{label}.id", 20)
+        if not re.fullmatch(r"^[a-z0-9][a-z0-9_-]{0,19}$", cid) or cid in seen_ids:
+            raise ValueError(f"{label}.id 无效或重复")
+        seen_ids.add(cid)
+        start = _number(item.get("start"), f"{label}.start", minimum=0.0, maximum=duration)
+        end = _number(item.get("end"), f"{label}.end", minimum=0.0, maximum=duration)
+        if start >= end:
+            raise ValueError(f"{label} 的 start 必须小于 end")
+        if start < prev_end:
+            raise ValueError(f"{label} 与上一章重叠（start 应 ≥ 上一章 end）")
+        prev_end = end
+        frames_raw = item.get("frames") or []
+        if not isinstance(frames_raw, list) or len(frames_raw) > MAX_BREAKDOWN_FRAMES_PER_CHAPTER:
+            raise ValueError(f"{label}.frames 必须是最多 {MAX_BREAKDOWN_FRAMES_PER_CHAPTER} 张的列表")
+        frames: list[dict[str, Any]] = []
+        for j, fr in enumerate(frames_raw):
+            f = _validate_breakdown_frame(fr, f"{label}.frames[{j + 1}]")
+            if f["at"] is not None and not (start <= f["at"] <= end):
+                raise ValueError(f"{label}.frames[{j + 1}].at 必须在 {start}–{end} 秒之间")
+            frames.append(f)
+            frame_names.append(f["file"])
+        practice = None
+        if item.get("practice") is not None:
+            practice = _validate_breakdown_practice(item["practice"], f"{label}.practice", task_keys)
+        chapters.append({
+            "id": cid,
+            "start": start,
+            "end": end,
+            "stage": _text(item.get("stage"), f"{label}.stage", 40, required=False),
+            "title": _text(item.get("title"), f"{label}.title", 80),
+            "focus": _text(item.get("focus"), f"{label}.focus", 1200, required=False, multiline=True),
+            "look_for": _text_list(item.get("look_for"), f"{label}.look_for", max_items=6, max_len=180),
+            "frames": frames,
+            "practice": practice,
+        })
+
+    comparisons_raw = raw.get("comparisons") or []
+    if not isinstance(comparisons_raw, list) or len(comparisons_raw) > MAX_BREAKDOWN_COMPARISONS:
+        raise ValueError(f"comparisons 必须是最多 {MAX_BREAKDOWN_COMPARISONS} 组的列表")
+    comparisons: list[dict[str, Any]] = []
+    for i, item in enumerate(comparisons_raw):
+        label = f"comparisons[{i + 1}]"
+        if not isinstance(item, dict):
+            raise ValueError(f"{label} 必须是对象")
+        sides: dict[str, Any] = {}
+        for side in ("left", "right"):
+            raw_side = item.get(side)
+            if not isinstance(raw_side, dict):
+                raise ValueError(f"{label}.{side} 必须是对象")
+            fname = _asset_name(raw_side.get("file"), f"{label}.{side}.file", _BREAKDOWN_IMAGE_EXTS)
+            frame_names.append(fname)
+            sides[side] = {
+                "file": fname,
+                "label": _text(raw_side.get("label"), f"{label}.{side}.label", 100, required=False),
+            }
+        comparisons.append({
+            "title": _text(item.get("title"), f"{label}.title", 100),
+            "left": sides["left"],
+            "right": sides["right"],
+            "note": _text(item.get("note"), f"{label}.note", 500, required=False, multiline=True),
+        })
+
+    prescription_raw = raw.get("prescription") or []
+    if not isinstance(prescription_raw, list) or len(prescription_raw) > MAX_BREAKDOWN_PRESCRIPTION:
+        raise ValueError(f"prescription 必须是最多 {MAX_BREAKDOWN_PRESCRIPTION} 项的列表")
+    prescription: list[dict[str, Any]] = []
+    for i, item in enumerate(prescription_raw):
+        label = f"prescription[{i + 1}]"
+        if not isinstance(item, dict):
+            raise ValueError(f"{label} 必须是对象")
+        p = _validate_breakdown_practice(item, label, task_keys)
+        prescription.append({"title": _text(item.get("title"), f"{label}.title", 80), **p})
+
+    unique_frames = list(dict.fromkeys(frame_names))
+    if len(unique_frames) > MAX_BREAKDOWN_FRAMES:
+        raise ValueError(f"关键帧总数不能超过 {MAX_BREAKDOWN_FRAMES}")
+
+    return {
+        "schema": BREAKDOWN_SCHEMA,
+        "guide_id": guide_id,
+        "version": _text(raw.get("version"), "version", 40),
+        "title": _text(raw.get("title"), "title", 100),
+        "subtitle": _text(raw.get("subtitle"), "subtitle", 160, required=False),
+        "summary": _text(raw.get("summary"), "summary", 1000, required=False, multiline=True),
+        "task": task,
+        "video": video,
+        "stats": _validate_breakdown_stats(raw.get("stats")),
+        "benchmarks": _validate_breakdown_benchmarks(raw.get("benchmarks"), task_keys),
+        "personal_note": _text(raw.get("personal_note"), "personal_note", 1600, required=False, multiline=True),
+        "chapters": chapters,
+        "comparisons": comparisons,
+        "prescription_note": _text(raw.get("prescription_note"), "prescription_note", 800, required=False, multiline=True),
+        "prescription": prescription,
+        "limits": _text_list(raw.get("limits"), "limits", max_items=8, max_len=300),
+    }
+
+
+def load_breakdown(guide: dict[str, Any], data_dir: str | Path | None = None) -> tuple[dict[str, Any] | None, str | None]:
+    """读取一份训练法的视频精讲 sidecar；不存在→(None, None)，坏文件→(None, 原因)。只读，不抛异常。"""
+    bdir, _ = _breakdown_dirs(data_dir)
+    p = bdir / f"{guide['id']}.json"
+    try:
+        if not p.is_file():
+            return None, None
+        if p.stat().st_size > MAX_BREAKDOWN_BYTES:
+            raise ValueError(f"文件超过 {MAX_BREAKDOWN_BYTES // 1024} KB")
+        raw = json.loads(p.read_text(encoding="utf-8-sig"))
+        return validate_breakdown(raw, guide), None
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
+        logging.getLogger(__name__).warning("本地视频精讲 %s 未加载：%s", p.name, exc)
+        return None, f"{p.name}：{exc}"
+
+
+def _declared_frames(breakdown: dict[str, Any]) -> set[str]:
+    names = {f["file"] for c in breakdown["chapters"] for f in c["frames"]}
+    for c in breakdown["comparisons"]:
+        names.update((c["left"]["file"], c["right"]["file"]))
+    if breakdown["video"].get("poster"):
+        names.add(breakdown["video"]["poster"])
+    return names
+
+
+def breakdown_video_path(guide: dict[str, Any], breakdown: dict[str, Any], data_dir: str | Path | None = None) -> Path | None:
+    _, vroot = _breakdown_dirs(data_dir)
+    try:
+        base = vroot.resolve()
+        p = (base / breakdown["video"]["file"]).resolve()
+        return p if p.is_relative_to(base) and p.is_file() else None
+    except OSError:
+        return None
+
+
+def breakdown_frame_path(guide: dict[str, Any], breakdown: dict[str, Any], name: str, data_dir: str | Path | None = None) -> Path | None:
+    if name not in _declared_frames(breakdown):
+        return None
+    _, vroot = _breakdown_dirs(data_dir)
+    try:
+        base = (vroot / BREAKDOWN_FRAME_DIR / guide["id"]).resolve()
+        p = (base / name).resolve()
+        return p if p.is_relative_to(base) and p.is_file() else None
+    except OSError:
+        return None
+
+
+def breakdown_summary(breakdown: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "title": breakdown["title"],
+        "version": breakdown["version"],
+        "chapter_count": len(breakdown["chapters"]),
+        "duration_seconds": breakdown["video"]["duration"],
+        "key_frame_count": len(_declared_frames(breakdown)),
+    }
+
+
+def _breakdown_task_project_ids(conn: sqlite3.Connection, guide: dict[str, Any], task_key: str) -> list[int]:
+    task = next((t for t in guide["tasks"] if t["key"] == task_key), None)
+    if task is None:
+        return []
+    projects = conn.execute("SELECT id, game, name FROM projects ORDER BY id").fetchall()
+    return _guide_project_ids(projects, task["game"], task["aliases"])
+
+
+def breakdown_benchmarks(conn: sqlite3.Connection, guide: dict[str, Any], breakdown: dict[str, Any]) -> list[dict[str, Any]]:
+    """给 sidecar 里的动态对照项填入实时值（来自本机已确认的 completed 对局）。"""
+    out: list[dict[str, Any]] = []
+    cache: dict[str, list[float]] = {}
+    for item in breakdown["benchmarks"]:
+        row = dict(item)
+        if row["kind"]:
+            key = str(row["task"])
+            if key not in cache:
+                pids = _breakdown_task_project_ids(conn, guide, key)
+                scores: list[float] = []
+                if pids:
+                    marks = ",".join("?" for _ in pids)
+                    for r in conn.execute(
+                        f"""SELECT r.score FROM rounds r
+                            WHERE r.project_id IN ({marks}) AND r.status = 'complete'
+                              AND r.score_state = 'confirmed' AND r.score IS NOT NULL
+                            ORDER BY COALESCE(r.ended_at, r.started_at, r.local_date) ASC, r.id ASC""",
+                        pids,
+                    ):
+                        scores.append(float(r["score"]))
+                cache[key] = scores
+            scores = cache[key]
+            row["missing"] = not scores
+            if not scores:
+                row["value"] = "—"
+                row["count"] = 0
+            elif row["kind"] == "personal_best":
+                row["value"] = f"{max(scores):.2f}"
+                row["count"] = len(scores)
+            else:
+                window = int(row.get("window") or 20)
+                recent = scores[-window:]
+                row["value"] = f"{statistics.median(recent):.2f}"
+                row["count"] = len(recent)
+        out.append(row)
+    return out
+
+
+def public_breakdown(
+    guide: dict[str, Any],
+    breakdown: dict[str, Any],
+    conn: sqlite3.Connection | None = None,
+    data_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """给前端的视图：sidecar 内容 + 服务端白名单媒体 URL；不返回本机路径。"""
+    out = {**breakdown, "video_url": None, "frames": {}, "available": False}
+    if conn is not None:
+        out["benchmarks"] = breakdown_benchmarks(conn, guide, breakdown)
+    if breakdown_video_path(guide, breakdown, data_dir) is not None:
+        out["video_url"] = f"/api/training-guides/{guide['id']}/video"
+        out["available"] = True
+    base = f"/api/training-guides/{guide['id']}/video/frame/"
+    for name in sorted(_declared_frames(breakdown)):
+        if breakdown_frame_path(guide, breakdown, name, data_dir) is not None:
+            out["frames"][name] = base + urllib.parse.quote(name)
+    return out
 
 
 def normalize_project_name(value: str) -> str:

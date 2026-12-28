@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DESKTOP = ROOT / "桌面端"
-VERSION = "0.6.8"
+VERSION = "0.6.9"
 SLUG = f"瞄准日志-{VERSION}-Windows64位"
 RUNTIME_ZIP = ROOT / "运行时" / "Python3.13.7嵌入式运行时.zip"
 
@@ -91,7 +91,7 @@ def build() -> None:
         "sha256": digest,
         "released_at": time.strftime("%Y-%m-%d"),
         "min_os": "Windows 10 / 11 x64",
-        "notes": "0.6.8：训练目标升级——本周目标与今日目标都收成训练主页上的小模块，点击后在浮层里查看进度、添加或删除目标；新增项目平均分目标（按所选项目本周/今天已确认分数求平均，不是最高分或单局分数）；新增日目标（今日局数/分钟、项目今日最高分、今日平均分、今日指标，跨天自动重新开始）；目标进度跟随当前游戏筛选。保留 0.6.7 的最低极值标签配色、0.6.6 的自动复盘与最近 AI 复盘报告卡及此前全部功能。",
+        "notes": "0.6.9：本机训练法支持可选的「教练示范视频精讲」——在训练法详情页直接看示范视频，按时间线章节跳转，对照关键帧与逐帧拆解，并有实时 PB / 近 20 局中位数对照与不改变教练局数的照练处方；视频、章节与关键帧只保存在本机教练资料，不随安装包或公开仓库分发。同时新增训练法媒体白名单与视频 Range 播放、收紧 /media/ 目录边界、修复后缀 Range。保留 0.6.8 的周/日目标与项目平均分、0.6.7 的最低极值配色、0.6.6 的自动复盘及此前全部功能。",
     }
     (releases / "版本清单.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 

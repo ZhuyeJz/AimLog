@@ -1,3 +1,3 @@
 """AimLog — local aim-training journal and review workspace."""
 
-__version__ = "0.6.8"
+__version__ = "0.6.9"
