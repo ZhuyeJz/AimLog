@@ -5367,16 +5367,19 @@ class BreakthroughRetentionTests(ExtraKeepHelpers, TempDataCase):
         ix = cycle.breakthrough_index(self.conn)
         pbs = analytics._pbs_in_period(self.conn, None, "0000-01-01", "9999-12-31")
         self.assertEqual(
-            [(x["round_id"], x["project_id"], x["project_name"], x["game"], x["score"], x["local_date"]) for x in ix["items"]],
-            [(x["round_id"], x["project_id"], x["project_name"], x["game"], x["score"], x["date"]) for x in pbs],
+            {(x["round_id"], x["project_id"], x["project_name"], x["game"], x["score"], x["local_date"]) for x in ix["items"]},
+            {(x["round_id"], x["project_id"], x["project_name"], x["game"], x["score"], x["date"]) for x in pbs},
         )
         self.assertEqual(analytics._count_pbs(self.conn, None, "0000-01-01", "9999-12-31"), len(pbs))
-        # 期望名单按 ended_at,id 升序：back(80.70) -> b(80.709999) -> RecB d(0)->e(5)->g(6) -> RecK h(7.0)->i(7.000001)
+        # 保留/清理用的历史突破名单仍按 ended_at,id 升序：back(80.70) -> b(80.709999) -> RecB d(0)->e(5)->g(6) -> RecK h(7.0)->i(7.000001)
         self.assertEqual([x["round_id"] for x in ix["items"]], [back, d, e, g, b, h, i])
-        for game in ("aimlabs", "kovaaks"):
+        # 总结页“新纪录”列表按同一口径倒序（最新突破在前）；同一 ended_at 时后插入的 h 排在 b 前。
+        self.assertEqual([x["round_id"] for x in pbs], [i, h, b, g, e, d, back])
+        for game, expected in (("aimlabs", [b, g, e, d, back]), ("kovaaks", [i, h])):
             game_pbs = analytics._pbs_in_period(self.conn, game, "0000-01-01", "9999-12-31")
             game_items = [x for x in ix["items"] if x["game"] == game]
-            self.assertEqual([x["round_id"] for x in game_items], [x["round_id"] for x in game_pbs])
+            self.assertEqual([x["round_id"] for x in game_pbs], expected)
+            self.assertEqual({x["round_id"] for x in game_items}, {x["round_id"] for x in game_pbs})
         self.assertNotIn(a, ix["reasons"])  # 80.705887 低于此前最高 80.709999，不是突破
         self.assertNotIn(c, ix["reasons"])  # 同分晚到
         self.assertNotIn(f, ix["reasons"])
@@ -5392,6 +5395,62 @@ class BreakthroughRetentionTests(ExtraKeepHelpers, TempDataCase):
         self.assertEqual(plan["counts"]["pb_breakthrough"], len(ix["reasons"]))
         self.assertEqual(plan["counts"]["extra_kept"], len(ix["reasons"]))
         self.assertEqual({rid for rid, rs in labels.items() if "pb_breakthrough" in rs}, set(ix["reasons"]))
+
+
+class SummaryPbOrderTests(TempDataCase):
+    """总结页“新纪录”：最新突破排在最上面；保留名单升序与统计口径不变。"""
+
+    def test_newest_breakthrough_first_within_period_and_api(self):
+        a1 = self.add_round("ord:a1", project="Alpha", score=100, ended="2026-12-21T09:00:00+08:00")
+        b1 = self.add_round("ord:b1", project="Beta", score=50, ended="2026-12-21T09:10:00+08:00")
+        a2 = self.add_round("ord:a2", project="Alpha", score=120, ended="2026-12-21T09:20:00+08:00")
+        # 同一 ended_at：后插入（id 更大）的局视为更新，倒序时排在前面。
+        c1 = self.add_round("ord:c1", project="Gamma", score=10, ended="2026-12-21T09:30:00+08:00")
+        d1 = self.add_round("ord:d1", project="Delta", score=20, ended="2026-12-21T09:30:00+08:00")
+        # 同分、更低分都不算新突破；pending 不参与；周期外更晚的突破不进入当日列表。
+        self.add_round("ord:a3", project="Alpha", score=120, ended="2026-12-21T09:40:00+08:00")
+        self.add_round("ord:a4", project="Alpha", score=110, ended="2026-12-21T09:50:00+08:00")
+        self.add_round("ord:p", project="Alpha", score=999, ended="2026-12-21T10:00:00+08:00", score_state="pending", state="pending")
+        a5 = self.add_round("ord:a5", project="Alpha", score=130, ended="2026-12-22T00:00:01+08:00")
+
+        day = analytics.summary(self.conn, "day", "2026-12-21")
+        self.assertEqual([x["round_id"] for x in day["pbs"]], [d1, c1, a2, b1, a1])
+        self.assertEqual(day["current"]["new_pbs"], 5)
+        self.assertEqual([x["date"] for x in day["pbs"]], ["2026-12-21"] * 5)
+        status, payload = service.api_summary(self.conn, {"period": "day", "anchor": "2026-12-21"})
+        self.assertEqual(status, 200)
+        self.assertEqual([x["round_id"] for x in payload["pbs"]], [d1, c1, a2, b1, a1])
+
+        week = analytics.summary(self.conn, "week", "2026-12-21")
+        self.assertEqual([x["round_id"] for x in week["pbs"]], [a5, d1, c1, a2, b1, a1])
+        self.assertEqual(week["current"]["new_pbs"], 6)
+        # 保留/清理使用的历史突破名单仍按 ended_at,id 升序，不被展示顺序影响。
+        self.assertEqual(
+            [x["round_id"] for x in cycle.record_breakthroughs(self.conn)],
+            [a1, b1, a2, c1, d1, a5],
+        )
+
+    def test_newest_first_uses_ended_at_not_round_id_and_follows_game_filter(self):
+        r1 = self.add_round("ord2:r1", project="Alpha", score=100, ended="2026-12-22T10:00:00+08:00")
+        r2 = self.add_round("ord2:r2", project="Alpha", score=110, ended="2026-12-22T11:00:00+08:00")
+        # 补录一局结束时间更早、但 id 更大的对局：列表应按 ended_at 排在 r1/r2 之后。
+        back = self.add_round("ord2:back", project="Alpha", score=90, ended="2026-12-22T08:00:00+08:00")
+        k1 = self.add_round("ord2:k1", game="kovaaks", project="Kovaak", score=7.0, ended="2026-12-22T10:30:00+08:00")
+        k2 = self.add_round("ord2:k2", game="kovaaks", project="Kovaak", score=7.5, ended="2026-12-22T11:30:00+08:00")
+        pending = self.add_round("ord2:p", project="Alpha", score=200, ended="2026-12-22T12:00:00+08:00", score_state="pending", state="pending")
+
+        s = analytics.summary(self.conn, "day", "2026-12-22")
+        self.assertEqual([x["round_id"] for x in s["pbs"]], [k2, r2, k1, r1, back])
+        self.assertEqual(s["current"]["new_pbs"], 5)
+        # 当前游戏筛选后顺序仍是最新在前，只含该游戏的突破。
+        kovaaks = analytics.summary(self.conn, "day", "2026-12-22", game="kovaaks")
+        self.assertEqual([x["round_id"] for x in kovaaks["pbs"]], [k2, k1])
+        self.assertEqual(kovaaks["current"]["new_pbs"], 2)
+
+        expected = {r1, r2, back, k1, k2}
+        self.assertEqual({x["round_id"] for x in s["pbs"]}, expected)
+        self.assertEqual({x["round_id"] for x in cycle.record_breakthroughs(self.conn)}, expected)
+        self.assertNotIn(pending, expected)
 
 
 class DailyBestRetentionTests(ExtraKeepHelpers, TempDataCase):
@@ -7279,6 +7338,62 @@ class FirstRecordTagTests(unittest.TestCase):
         self.assertIn("才标「突破」", self.js)
         versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
         self.assertEqual(versions, ["20261228-firstrecord", "20261228-firstrecord"])
+
+
+class SummaryPbOrderTests(TempDataCase):
+    """总结页“新纪录”：最新突破排在最上面；保留名单升序与统计口径不变。"""
+
+    def test_newest_breakthrough_first_within_period_and_api(self):
+        a1 = self.add_round("ord:a1", project="Alpha", score=100, ended="2026-12-21T09:00:00+08:00")
+        b1 = self.add_round("ord:b1", project="Beta", score=50, ended="2026-12-21T09:10:00+08:00")
+        a2 = self.add_round("ord:a2", project="Alpha", score=120, ended="2026-12-21T09:20:00+08:00")
+        # 同一 ended_at：后插入（id 更大）的局视为更新，倒序时排在前面。
+        c1 = self.add_round("ord:c1", project="Gamma", score=10, ended="2026-12-21T09:30:00+08:00")
+        d1 = self.add_round("ord:d1", project="Delta", score=20, ended="2026-12-21T09:30:00+08:00")
+        # 同分、更低分都不算新突破；pending 不参与；周期外更晚的突破不进入当日列表。
+        self.add_round("ord:a3", project="Alpha", score=120, ended="2026-12-21T09:40:00+08:00")
+        self.add_round("ord:a4", project="Alpha", score=110, ended="2026-12-21T09:50:00+08:00")
+        self.add_round("ord:p", project="Alpha", score=999, ended="2026-12-21T10:00:00+08:00", score_state="pending", state="pending")
+        a5 = self.add_round("ord:a5", project="Alpha", score=130, ended="2026-12-22T00:00:01+08:00")
+
+        day = analytics.summary(self.conn, "day", "2026-12-21")
+        self.assertEqual([x["round_id"] for x in day["pbs"]], [d1, c1, a2, b1, a1])
+        self.assertEqual(day["current"]["new_pbs"], 5)
+        self.assertEqual([x["date"] for x in day["pbs"]], ["2026-12-21"] * 5)
+        status, payload = service.api_summary(self.conn, {"period": "day", "anchor": "2026-12-21"})
+        self.assertEqual(status, 200)
+        self.assertEqual([x["round_id"] for x in payload["pbs"]], [d1, c1, a2, b1, a1])
+
+        week = analytics.summary(self.conn, "week", "2026-12-21")
+        self.assertEqual([x["round_id"] for x in week["pbs"]], [a5, d1, c1, a2, b1, a1])
+        self.assertEqual(week["current"]["new_pbs"], 6)
+        # 保留/清理使用的历史突破名单仍按 ended_at,id 升序，不被展示顺序影响。
+        self.assertEqual(
+            [x["round_id"] for x in cycle.record_breakthroughs(self.conn)],
+            [a1, b1, a2, c1, d1, a5],
+        )
+
+    def test_newest_first_uses_ended_at_not_round_id_and_follows_game_filter(self):
+        r1 = self.add_round("ord2:r1", project="Alpha", score=100, ended="2026-12-22T10:00:00+08:00")
+        r2 = self.add_round("ord2:r2", project="Alpha", score=110, ended="2026-12-22T11:00:00+08:00")
+        # 补录一局结束时间更早、但 id 更大的对局：列表应按 ended_at 排在 r1/r2 之后。
+        back = self.add_round("ord2:back", project="Alpha", score=90, ended="2026-12-22T08:00:00+08:00")
+        k1 = self.add_round("ord2:k1", game="kovaaks", project="Kovaak", score=7.0, ended="2026-12-22T10:30:00+08:00")
+        k2 = self.add_round("ord2:k2", game="kovaaks", project="Kovaak", score=7.5, ended="2026-12-22T11:30:00+08:00")
+        pending = self.add_round("ord2:p", project="Alpha", score=200, ended="2026-12-22T12:00:00+08:00", score_state="pending", state="pending")
+
+        s = analytics.summary(self.conn, "day", "2026-12-22")
+        self.assertEqual([x["round_id"] for x in s["pbs"]], [k2, r2, k1, r1, back])
+        self.assertEqual(s["current"]["new_pbs"], 5)
+        # 当前游戏筛选后顺序仍是最新在前，只含该游戏的突破。
+        kovaaks = analytics.summary(self.conn, "day", "2026-12-22", game="kovaaks")
+        self.assertEqual([x["round_id"] for x in kovaaks["pbs"]], [k2, k1])
+        self.assertEqual(kovaaks["current"]["new_pbs"], 2)
+
+        expected = {r1, r2, back, k1, k2}
+        self.assertEqual({x["round_id"] for x in s["pbs"]}, expected)
+        self.assertEqual({x["round_id"] for x in cycle.record_breakthroughs(self.conn)}, expected)
+        self.assertNotIn(pending, expected)
 
 
 if __name__ == "__main__":

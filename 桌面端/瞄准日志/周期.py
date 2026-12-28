@@ -194,7 +194,9 @@ def record_breakthroughs(conn: sqlite3.Connection, *, game: str | None = None) -
     （同 ended_at 小 id 在前）；以项目为组，第一个分数就是首条纪录，之后只有严格
     大于此前最高分才算新突破，同分不算。未确认/缺分数的局不参与，不同项目/游戏互不影响。
     返回按 ended_at、id 升序的列表；录像是否仍在只由 ``video_state``/``video_available``
-    表示，不参与“是否破纪录”的判断。
+    表示，不参与“是否破纪录”的判断。``分析._pbs_in_period`` 用于总结页“新纪录”展示时
+    按同一口径倒序（最新突破在前），两者的命中集合与计数一致、仅返回顺序不同；
+    保留/清理始终使用本函数的升序名单。
     """
     sql = """
         SELECT r.id, r.project_id, r.local_date, r.ended_at, r.score, r.video_state,

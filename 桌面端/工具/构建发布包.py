@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DESKTOP = ROOT / "桌面端"
-VERSION = "0.6.10"
+VERSION = "0.6.11"
 SLUG = f"瞄准日志-{VERSION}-Windows64位"
 RUNTIME_ZIP = ROOT / "运行时" / "Python3.13.7嵌入式运行时.zip"
 
@@ -91,7 +91,7 @@ def build() -> None:
         "sha256": digest,
         "released_at": time.strftime("%Y-%m-%d"),
         "min_os": "Windows 10 / 11 x64",
-        "notes": "0.6.10：区分「首次纪录」与「突破」——每个项目首条已确认成绩在保留规则里仍按历史最高分突破规则保护，但界面标签改为「首次纪录」；之后只有严格超过此前最高分的对局才显示「突破」。覆盖记录列表、对局详情（自动保留原因）与总览最近对局；保留、清理规则不变。保留 0.6.9 的训练法视频精讲、0.6.8 的周/日目标与项目平均分、0.6.7 的最低极值配色、0.6.6 的自动复盘及此前全部功能。",
+        "notes": "0.6.11：总结页「新纪录」列表改为最新突破在前（按结束时间、对局顺序倒序）；同一时间后记录的对局排在前面，旧突破仍保留在列表里。只调整展示顺序，突破判定、首次纪录、计数、数据库、接口字段与保留/清理规则均不变。保留 0.6.10 的首次纪录标签、0.6.9 的训练法视频精讲、0.6.8 的周/日目标与项目平均分、0.6.7 的最低极值配色、0.6.6 的自动复盘及此前全部功能。",
     }
     (releases / "版本清单.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 

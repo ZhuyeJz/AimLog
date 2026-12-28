@@ -516,17 +516,24 @@ def summary(conn: sqlite3.Connection, period: str = "day", anchor_s: str | None 
 
 def _pbs_in_period(conn: sqlite3.Connection, game: str | None, start_s: str, end_s: str) -> list[dict]:
     # 与录像保留的“历史最高分突破”共用同一公共实现，保证 PB / 突破名单逐项一致。
+    # 保留名单（record_breakthroughs）按 (ended_at, id) 升序；总结页“新纪录”列表按
+    # 最新突破在前展示，因此这里按同一口径倒序返回（同一时间后插入的 id 在前）。
+    # 只改返回顺序，不改是否命中、数量或保留/清理规则。
     from . import 周期 as cycle
 
-    out = []
-    for x in cycle.record_breakthroughs(conn, game=game):
-        if start_s <= x["local_date"] <= end_s:
-            out.append({
-                "round_id": x["round_id"], "project_id": x["project_id"],
-                "project_name": x["project_name"], "game": x["game"],
-                "score": x["score"], "date": x["local_date"],
-            })
-    return out
+    rows = [
+        x for x in cycle.record_breakthroughs(conn, game=game)
+        if start_s <= x["local_date"] <= end_s
+    ]
+    rows.sort(key=lambda x: (x["ended_at"] or "", x["round_id"]), reverse=True)
+    return [
+        {
+            "round_id": x["round_id"], "project_id": x["project_id"],
+            "project_name": x["project_name"], "game": x["game"],
+            "score": x["score"], "date": x["local_date"],
+        }
+        for x in rows
+    ]
 
 
 def calendar(conn: sqlite3.Connection, game: str | None = None, today: date | None = None, days: int = 365) -> dict:
