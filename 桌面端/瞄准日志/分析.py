@@ -112,6 +112,7 @@ def hydrate_rounds(conn: sqlite3.Connection, rows: list[sqlite3.Row], *, with_ex
         }
     highs, lows = compute_extrema(conn) if with_extrema else (set(), set())
     first_records = periods.first_record_ids(conn) if with_extrema else set()
+    pending_projects = periods.pending_project_ids(conn)
     out: list[dict] = []
     for r in rows:
         d = dict(r)
@@ -121,22 +122,31 @@ def hydrate_rounds(conn: sqlite3.Connection, rows: list[sqlite3.Row], *, with_ex
         d["tags"] = _json(d.get("tags"), [])
         d["config"] = _json(d.get("config"), {})
         d["auto_keep"] = []
-        if int(r["id"]) in highs:
-            d["auto_keep"].append("best")
-        if int(r["id"]) in lows:
-            d["auto_keep"].append("worst")
-        # auto_keep 列保存的是上次 apply 的原因列表；这里拆出周期极值与“额外长期保留”，
-        # 再把动态 best/worst 与它们合并去重，供对局详情/标签显示（只是派生展示，不改库）。
-        stored_keep = _json(r["auto_keep"], []) if "auto_keep" in r.keys() else []
-        if not isinstance(stored_keep, list):
-            stored_keep = []
-        period_keep = list(dict.fromkeys(x for x in stored_keep if str(x).startswith(("day_", "week_", "month_"))))
-        extra_keep = list(dict.fromkeys(x for x in stored_keep if x in ("pb_breakthrough", "daily_best_lock")))
-        d["period_keep"] = period_keep
-        d["extra_keep"] = extra_keep
-        d["auto_keep"] = [x for x in dict.fromkeys([*d["auto_keep"], *period_keep, *extra_keep])]
-        d["is_best"] = "best" in d["auto_keep"]
-        d["is_worst"] = "worst" in d["auto_keep"]
+        if int(r["project_id"]) in pending_projects:
+            # 该项目还有对局在等待裁片出视频：所有自动保留类标签先不显示，等这批视频
+            # 全部处理完、retention.apply 重算后再一次显示。这里只藏展示，不改库，
+            # 也不影响保留/清理判定（避免等待期间误删本来受保护的旧录像）。
+            d["period_keep"] = []
+            d["extra_keep"] = []
+            d["is_best"] = False
+            d["is_worst"] = False
+        else:
+            if int(r["id"]) in highs:
+                d["auto_keep"].append("best")
+            if int(r["id"]) in lows:
+                d["auto_keep"].append("worst")
+            # auto_keep 列保存的是上次 apply 的原因列表；这里拆出周期极值与“额外长期保留”，
+            # 再把动态 best/worst 与它们合并去重，供对局详情/标签显示（只是派生展示，不改库）。
+            stored_keep = _json(r["auto_keep"], []) if "auto_keep" in r.keys() else []
+            if not isinstance(stored_keep, list):
+                stored_keep = []
+            period_keep = list(dict.fromkeys(x for x in stored_keep if str(x).startswith(("day_", "week_", "month_"))))
+            extra_keep = list(dict.fromkeys(x for x in stored_keep if x in ("pb_breakthrough", "daily_best_lock")))
+            d["period_keep"] = period_keep
+            d["extra_keep"] = extra_keep
+            d["auto_keep"] = [x for x in dict.fromkeys([*d["auto_keep"], *period_keep, *extra_keep])]
+            d["is_best"] = "best" in d["auto_keep"]
+            d["is_worst"] = "worst" in d["auto_keep"]
         # 首条已确认分数仍是 pb_breakthrough 保留原因；界面据此把它显示为「首次纪录」，
         # 后续真正刷新最高分的局才显示「突破」（纯展示派生，不改变保留/清理规则）。
         d["is_first_record"] = int(r["id"]) in first_records

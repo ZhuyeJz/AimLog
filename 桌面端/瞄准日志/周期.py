@@ -16,6 +16,8 @@ from . import 时间工具 as timeutil
 PERIOD_TYPES = ("day", "week", "month")
 PERIOD_LABELS = {"day": "日", "week": "周", "month": "月"}
 PERIOD_NAMES = {"day": "日报", "week": "周报", "month": "月报"}
+# 与裁片队列的等待窗口一致：超过这个时长仍无录像的局不再视为“等待该局录像”。
+VIDEO_PENDING_HOURS = 72
 
 
 def parse_date(value: str | date | None) -> date:
@@ -128,6 +130,58 @@ def _round_ref(r: sqlite3.Row | None) -> dict[str, Any] | None:
         "round_id": int(r["id"]), "score": float(r["score"]),
         "ended_at": r["ended_at"], "local_date": r["local_date"],
     }
+
+
+def pending_video_rounds(conn: sqlite3.Connection, *, now=None) -> list[sqlite3.Row]:
+    """仍可能在等待裁片出视频的 ``video_state='none'`` 对局。
+
+    口径与裁片队列 ``录制.CaptureManager._process_recent_rounds`` 对齐：只看最近
+    ``VIDEO_PENDING_HOURS`` 小时内结束且尚未到现在的局，并且必须有覆盖这局的
+    ``capture_sessions`` 录制会话（开始不晚于对局开始 + 3 秒，结束不早于对局结束；
+    仍在录制的会话按当前时间算）。没有录制会话的历史/导入局不属于待处理，
+    它们不会突然产生录像；等裁片失败或找不到源时 ``录制`` 会把状态标为
+    ``missing``，这里也就自然不再算待处理。
+    """
+    current = now or timeutil.now_local()
+    lower = current - timedelta(hours=VIDEO_PENDING_HOURS)
+    rows = conn.execute(
+        """
+        SELECT r.id, r.project_id, r.local_date, r.started_at, r.ended_at, r.game
+        FROM rounds r
+        WHERE r.video_state = 'none' AND r.ended_at IS NOT NULL
+          AND r.ended_at >= ?
+        ORDER BY r.ended_at, r.id
+        """,
+        (lower.date().isoformat(),),
+    ).fetchall()
+    sessions_cache: dict[str, list[sqlite3.Row]] = {}
+    pending: list[sqlite3.Row] = []
+    for r in rows:
+        end_dt = timeutil.parse_iso(r["ended_at"])
+        if not end_dt or end_dt > current or end_dt < lower:
+            continue
+        game = r["game"]
+        sessions = sessions_cache.get(game)
+        if sessions is None:
+            sessions = conn.execute(
+                "SELECT started_at, ended_at FROM capture_sessions WHERE game = ?", (game,)
+            ).fetchall()
+            sessions_cache[game] = sessions
+        start_dt = timeutil.parse_iso(r["started_at"]) or end_dt
+        for s in sessions:
+            s_start = timeutil.parse_iso(s["started_at"])
+            if not s_start:
+                continue
+            s_end = timeutil.parse_iso(s["ended_at"]) if s["ended_at"] else current
+            if s_end and s_start <= start_dt + timedelta(seconds=3) and s_end >= end_dt:
+                pending.append(r)
+                break
+    return pending
+
+
+def pending_project_ids(conn: sqlite3.Connection, *, now=None) -> set[int]:
+    """还有对局在等待裁片出视频的项目 id 集合。"""
+    return {int(r["project_id"]) for r in pending_video_rounds(conn, now=now)}
 
 
 def extrema_for_period(conn: sqlite3.Connection, project_id: int, period_type: str,

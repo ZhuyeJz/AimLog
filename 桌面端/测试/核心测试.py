@@ -2619,6 +2619,129 @@ class PeriodRetentionTests(TempDataCase):
         self.conn.commit()
 
 
+class PendingVideoTagDelayTests(TempDataCase):
+    """新对局还在等裁片出视频时，该项目的自动保留类标签先全部不显示。"""
+
+    def _enable_labels(self):
+        db.set_setting(self.conn, "retention_mode", "all")
+        db.set_setting(self.conn, "retention_confirmed", "1")
+        self.conn.commit()
+        retention.set_keep_options(
+            self.conn, period_types=["day", "week", "month"], breakthroughs=True, daily_best=True,
+        )
+
+    def _session(self, start: datetime, end: datetime | None, *, game="aimlabs", path="captures/sessions/pv.ts"):
+        self.conn.execute(
+            "INSERT INTO capture_sessions(game, started_at, ended_at, path, state) VALUES(?,?,?,?,?)",
+            (game, timeutil.iso_local(start), timeutil.iso_local(end) if end else None, path, "recording" if end is None else "done"),
+        )
+        self.conn.commit()
+
+    def _attach_video(self, rid: int, uid: str, now: datetime):
+        rel = f"media/clips/{uid}.mp4"
+        path = paths.get_data_dir() / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"fake clip for pending-label test")
+        self.conn.execute(
+            "UPDATE rounds SET video_path = ?, video_state = 'available', updated_at = ? WHERE id = ?",
+            (rel, timeutil.utc_now_iso(), rid),
+        )
+        self.conn.commit()
+        retention.apply(self.conn, now=now)
+
+    def test_project_tags_wait_until_all_new_videos_are_ready(self):
+        now = timeutil.now_local()
+        # 全部固定到“昨天中午”，保证不受运行测试时的零点/跨日影响，同时在 72 小时等待窗口内。
+        day = (now - timedelta(days=1)).replace(hour=12, minute=0, second=0, microsecond=0)
+        old1 = self.add_round("pv:old1", project="PendingGate", score=10, ended=(day - timedelta(hours=2)).isoformat())
+        old2 = self.add_round("pv:old2", project="PendingGate", score=30, ended=(day - timedelta(hours=1)).isoformat())
+        other = self.add_round("pv:other", project="OtherGate", score=20, ended=(day - timedelta(hours=1)).isoformat())
+        self._enable_labels()
+        # 两个新对局都还没有视频：较新的 13:00/5 分先裁片，较旧的 12:30/3 分后裁片。
+        newer = self.add_round("pv:newer", project="PendingGate", score=5, ended=(day + timedelta(hours=1)).isoformat(), video=False)
+        older = self.add_round("pv:older", project="PendingGate", score=3, ended=(day + timedelta(minutes=30)).isoformat(), video=False)
+        self._session(day - timedelta(hours=2), day + timedelta(hours=2))
+        self.conn.commit()
+        retention.apply(self.conn, now=now)
+
+        pid = int(self.conn.execute("SELECT project_id FROM rounds WHERE id = ?", (old2,)).fetchone()[0])
+        self.assertEqual(cycle.pending_project_ids(self.conn, now=now), {pid})
+        stored = {int(r["id"]): json.loads(r["auto_keep"]) for r in self.conn.execute("SELECT id, auto_keep FROM rounds")}
+        self.assertIn("best", stored[old2])
+        self.assertIn("day_best", stored[old2])
+        self.assertIn("daily_best_lock", stored[old2])
+        self.assertIn("pb_breakthrough", stored[old1])
+
+        # 只要还有一个新对局在等视频，这个项目所有对局（含旧对局）的自动保留类标签都不显示；
+        # 库里的保留原因保持不变，清理/保护判定不受展示层影响。
+        rows = {x["id"]: x for x in analytics.query_rounds(self.conn, project_id=pid)}
+        for rid in (old1, old2, newer, older):
+            self.assertEqual(rows[rid]["auto_keep"], [], rid)
+            self.assertEqual(rows[rid]["period_keep"], [], rid)
+            self.assertEqual(rows[rid]["extra_keep"], [], rid)
+            self.assertFalse(rows[rid]["is_best"], rid)
+            self.assertFalse(rows[rid]["is_worst"], rid)
+        detail = analytics.get_round(self.conn, old2)
+        self.assertEqual((detail["auto_keep"], detail["period_keep"], detail["is_best"]), ([], [], False))
+        other_rows = analytics.query_rounds(self.conn, project_id=int(self.conn.execute("SELECT project_id FROM rounds WHERE id = ?", (other,)).fetchone()[0]))
+        self.assertIn("best", other_rows[0]["auto_keep"])  # 别的项目不受影响
+
+        # 较新的先裁完：库里会先算出临时的 最低/日最低，但展示仍然全部留空。
+        self._attach_video(newer, "pv-newer", now)
+        stored = {int(r["id"]): json.loads(r["auto_keep"]) for r in self.conn.execute("SELECT id, auto_keep FROM rounds")}
+        self.assertIn("worst", stored[newer])
+        self.assertIn("day_worst", stored[newer])
+        rows = {x["id"]: x for x in analytics.query_rounds(self.conn, project_id=pid)}
+        for rid in (old1, old2, newer, older):
+            self.assertEqual(rows[rid]["auto_keep"], [], rid)
+            self.assertFalse(rows[rid]["is_best"], rid)
+            self.assertFalse(rows[rid]["is_worst"], rid)
+
+        # 较旧的后裁完：全部视频就绪后才一次性显示最终标签，且标签落到真正最低的 3 分那局。
+        self._attach_video(older, "pv-older", now)
+        self.assertEqual(cycle.pending_project_ids(self.conn, now=now), set())
+        rows = {x["id"]: x for x in analytics.query_rounds(self.conn, project_id=pid)}
+        self.assertTrue(rows[older]["is_worst"])
+        self.assertIn("worst", rows[older]["auto_keep"])
+        self.assertIn("day_worst", rows[older]["auto_keep"])
+        self.assertNotIn("worst", rows[newer]["auto_keep"])
+        self.assertNotIn("day_worst", rows[newer]["auto_keep"])
+        self.assertTrue(rows[old2]["is_best"])
+        self.assertIn("best", rows[old2]["auto_keep"])
+        self.assertIn("day_best", rows[old2]["auto_keep"])
+        self.assertIn("daily_best_lock", rows[old2]["auto_keep"])
+        self.assertIn("pb_breakthrough", rows[old1]["auto_keep"])
+        other_rows = analytics.query_rounds(self.conn, project_id=int(self.conn.execute("SELECT project_id FROM rounds WHERE id = ?", (other,)).fetchone()[0]))
+        self.assertIn("best", other_rows[0]["auto_keep"])
+
+    def test_pending_detection_requires_covering_session_and_72h_window(self):
+        now = timeutil.now_local()
+        r_active = self.add_round("pd:active", project="DetActive", score=1, ended=(now - timedelta(minutes=5)).isoformat(), video=False)
+        self._session(now - timedelta(minutes=6), None)
+        r_nosession = self.add_round("pd:none", project="DetNoSession", score=2, ended=(now - timedelta(minutes=10)).isoformat(), video=False)
+        r_uncovered = self.add_round("pd:uncovered", project="DetUncovered", score=3, ended=(now - timedelta(minutes=20)).isoformat(), video=False)
+        self._session(now - timedelta(minutes=21), now - timedelta(minutes=20, seconds=5), game="kovaaks")
+        # 上面这段会话属于 kovaaks，对局是 aimlabs，不应算覆盖；再给 aimlabs 一段在结束前就断开的会话。
+        self._session(now - timedelta(minutes=22), now - timedelta(minutes=20, seconds=5))
+        r_expired = self.add_round("pd:expired", project="DetExpired", score=4, ended=(now - timedelta(hours=73)).isoformat(), video=False)
+        self._session(now - timedelta(hours=73, minutes=2), now - timedelta(hours=73) + timedelta(seconds=5))
+        # 无会话的待确认局不会拖住同项目已有录像的标签。
+        avail = self.add_round("pd:avail", project="DetNoSession", score=10, ended=(now - timedelta(minutes=12)).isoformat())
+        self._enable_labels()
+        retention.apply(self.conn, now=now)
+
+        pending = {int(r["id"]) for r in cycle.pending_video_rounds(self.conn, now=now)}
+        self.assertEqual(pending, {r_active})
+        active_pid = int(self.conn.execute("SELECT project_id FROM rounds WHERE id = ?", (r_active,)).fetchone()[0])
+        self.assertEqual(cycle.pending_project_ids(self.conn, now=now), {active_pid})
+        rows = {x["id"]: x for x in analytics.query_rounds(self.conn, project_id=active_pid)}
+        self.assertEqual(rows[r_active]["auto_keep"], [])
+        no_session_pid = int(self.conn.execute("SELECT project_id FROM rounds WHERE id = ?", (r_nosession,)).fetchone()[0])
+        rows = {x["id"]: x for x in analytics.query_rounds(self.conn, project_id=no_session_pid)}
+        self.assertIn("best", rows[avail]["auto_keep"])
+        self.assertIn("pb_breakthrough", rows[avail]["auto_keep"])
+
+
 class GroupReviewTests(TempDataCase):
     CATALOG = [{"id": "deepseek-flash", "name": "Flash", "effort_levels": ["low", "high"], "default_effort": "high", "context_window": 128000}]
     KEY = "sk-group-unit-test-secret-1234567890"

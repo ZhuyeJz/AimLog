@@ -13,14 +13,14 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import 分析 as analytics, 数据库 as db, 鼠标输入 as rawinput, 路径 as paths, 录像保留 as retention, 时间工具 as timeutil
+from . import 分析 as analytics, 周期 as periods, 数据库 as db, 鼠标输入 as rawinput, 路径 as paths, 录像保留 as retention, 时间工具 as timeutil
 
 LOG = logging.getLogger("aimlog.capture")
 
 CREATE_NO_WINDOW = 0x08000000
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
-CLIP_PENDING_HOURS = 72
+CLIP_PENDING_HOURS = periods.VIDEO_PENDING_HOURS
 CLIP_POLL_INTERVAL = 0.15
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
