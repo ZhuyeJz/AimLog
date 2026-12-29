@@ -338,9 +338,10 @@ function bindStatic() {
     if (e.key === 'Escape') closeModal();
   });
   const refreshTrainingOnDayChange = () => {
-    if (document.hidden || state.view !== 'training' || !state.training.goalCtx) return;
+    if (document.hidden || !state.training.goalCtx) return;
     if (state.training.goalCtx.today === localToday() || document.querySelector('#goal-modal')) return;
-    renderTraining();
+    if (state.view === 'training') renderTraining();
+    else if (state.view === 'overview') renderOverview();
   };
   window.addEventListener('focus', refreshTrainingOnDayChange);
   document.addEventListener('visibilitychange', refreshTrainingOnDayChange);
@@ -624,13 +625,43 @@ function scrollToReport(sel) {
   setTimeout(() => $(sel)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
 }
 
+/* 总览「今日目标」卡：只显示焦点目标的大概进度，点击/回车打开今日目标浮层查看与增删。 */
+function overviewDailyGoalCardHtml(goals) {
+  const list = (goals || []).filter(g => goalPeriod(g) === 'day');
+  const done = list.filter(g => g.done).length;
+  const focus = list.find(g => !g.done) || list[0];
+  if (!focus) {
+    return `<div class="card stat-card stat-goal stat-goal-empty" id="ov-daily-goal" data-open-goal="day" role="button" tabindex="0" aria-label="今日目标：还没有目标，点击添加今日目标">
+      <div><div class="stat-label goal-stat-label">今日目标<span class="goal-stat-go">添加 →</span></div><div class="goal-stat-empty">还没有今日目标</div></div>
+      <div class="stat-sub">点这里添加一个看得见的下一步</div>
+    </div>`;
+  }
+  const pct = goalPct(focus);
+  const { cur, tgt } = goalProgressTexts(focus);
+  const more = list.length > 1 ? `另 ${list.length - 1} 个` : '';
+  const aria = `今日目标，已达成 ${done}/${list.length}${more ? '，' + more : ''}，${focus.title} ${pct}%，点击查看或设置`;
+  return `<div class="card stat-card stat-goal" id="ov-daily-goal" data-open-goal="day" role="button" tabindex="0" aria-label="${esc(aria)}">
+    <div><div class="stat-label goal-stat-label">今日目标<span class="goal-stat-go">查看 →</span></div>
+      <div class="goal-stat-focus"><span class="goal-stat-title">${esc(focus.title)}</span><b>${pct}%</b></div>
+      <div class="progress ${focus.done ? 'good' : ''} goal-stat-progress"><i style="width:${pct}%"></i></div></div>
+    <div class="stat-sub">已达成 ${done}/${list.length}${more ? ' · ' + more : ''} · ${esc(cur)} / ${esc(tgt)}</div>
+  </div>`;
+}
+
 async function renderOverview() {
-  const gameQ = state.game === 'all' ? '' : `&game=${encodeURIComponent(state.game)}`;
-  const [ov, latestData] = await Promise.all([
+  const gameQ = state.game === 'all' ? '' : '?game=' + encodeURIComponent(state.game);
+  const [ov, latestData, goalsData] = await Promise.all([
     api('/api/overview?_=1' + (state.game === 'all' ? '' : `&game=${encodeURIComponent(state.game)}`)),
     api('/api/ai/latest-report').catch(() => null),
+    api('/api/goals' + gameQ).catch(() => null),
   ]);
   state.overview = ov;
+  if (goalsData) {
+    const today = goalsData.today || localToday();
+    const week = localWeekBounds(today);
+    state.training.goals = goalsData.goals || [];
+    state.training.goalCtx = { today, weekStart: goalsData.week_start || week.start, weekEnd: goalsData.week_end || week.end };
+  }
   formatCountStats(ov);
   const filtered = filteredProjects();
   if (!state.projectId || !filtered.some(p => p.id === state.projectId)) state.projectId = ov.default_project_id || filtered[0]?.id || null;
@@ -686,7 +717,7 @@ async function renderOverview() {
       <div class="card stat-card"><div><div class="stat-label">今日时长</div><div class="stat-value">${esc(fmtDurationCompact(today.duration_ms).replace(' ', ''))}</div></div><div class="stat-sub">累计 ${esc(fmtDurationCompact(totals.duration_ms))}</div></div>
       <div class="card stat-card"><div><div class="stat-label">本周新纪录</div><div class="stat-value good">${week.pbs}<small>次</small></div></div><div class="stat-sub">${esc(shortDate(week.start))} – ${esc(shortDate(week.end))}</div></div>
       <div class="card stat-card"><div><div class="stat-label">累计与项目</div><div class="stat-value">${totals.rounds}<small>局</small></div></div><div class="stat-sub">${totals.projects} 个训练项目</div></div>
-      <div class="card stat-card"><div><div class="stat-label">待确认记录</div><div class="stat-value ${totals.pending ? 'warn' : ''}">${totals.pending}<small>局</small></div></div><div class="stat-sub">另 ${totals.incomplete} 局缺分数</div></div>
+      ${overviewDailyGoalCardHtml(goalsData?.goals || [])}
       ${overviewAiCardHtml(latestData)}
     </div>
     <div class="ov-bottom">
@@ -736,6 +767,12 @@ async function renderOverview() {
     };
     aiCard.addEventListener('click', open);
     aiCard.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+  }
+  const goalCard = $('#ov-daily-goal');
+  if (goalCard) {
+    const open = () => openGoalModal('day');
+    goalCard.addEventListener('click', open);
+    goalCard.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
   }
   setNavCount(totals.pending + totals.incomplete);
 }
@@ -1070,6 +1107,8 @@ const GOAL_KIND_OPTIONS = {
     ['daily_minutes', '今日分钟'],
     ['daily_avg_score', '项目平均分'],
     ['daily_score', '项目最高分'],
+    ['daily_avg_accuracy', '项目平均命中率'],
+    ['daily_accuracy', '项目最高命中率'],
     ['daily_metric', '项目指标'],
   ],
 };
@@ -1081,19 +1120,21 @@ const GOAL_METRIC_META = {
   kills: { label: '击杀', unit: '', direction: 'higher' },
   avg_kill_time: { label: '平均击杀时间', unit: '秒', direction: 'lower' },
 };
-const GOAL_PROJECT_KINDS = new Set(['project_score', 'weekly_avg_score', 'project_metric', 'daily_score', 'daily_avg_score', 'daily_metric']);
+const GOAL_PROJECT_KINDS = new Set(['project_score', 'weekly_avg_score', 'project_metric', 'daily_score', 'daily_avg_score', 'daily_metric', 'daily_accuracy', 'daily_avg_accuracy']);
 const GOAL_METRIC_KINDS = new Set(['project_metric', 'daily_metric']);
 const GOAL_AVG_KINDS = new Set(['weekly_avg_score', 'daily_avg_score']);
+const GOAL_ACCURACY_KINDS = new Set(['daily_accuracy', 'daily_avg_accuracy']);
 const GOAL_SCORE_KINDS = new Set(['project_score', 'weekly_avg_score', 'daily_score', 'daily_avg_score']);
 
 function goalKindLabel(k) { return GOAL_KIND_LABEL[k] || k; }
 function goalPeriod(g) { return g.period === 'day' || String(g.kind || '').startsWith('daily_') ? 'day' : 'week'; }
 function goalIsScore(g) { return GOAL_SCORE_KINDS.has(g.kind) || (GOAL_METRIC_KINDS.has(g.kind) && (g.metric_key || 'score') === 'score'); }
 function goalKindInfo(kind) {
-  return { requiresProject: GOAL_PROJECT_KINDS.has(kind), usesMetric: GOAL_METRIC_KINDS.has(kind), isAvg: GOAL_AVG_KINDS.has(kind) };
+  return { requiresProject: GOAL_PROJECT_KINDS.has(kind), usesMetric: GOAL_METRIC_KINDS.has(kind), isAvg: GOAL_AVG_KINDS.has(kind) || kind === 'daily_avg_accuracy' };
 }
 function goalValueText(g, value, precise = false) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '—';
+  if (GOAL_ACCURACY_KINDS.has(g.kind)) return fmtNum(value, precise ? 3 : 1);
   if (goalIsScore(g)) {
     if (precise) return fmtNum(value, 3);
     if (GOAL_AVG_KINDS.has(g.kind)) return fmtFixed(value, 2);
@@ -1137,6 +1178,8 @@ function goalMeta(g) {
   if (g.kind === 'project_score') return `${project} · 历史最高分${sample}`;
   if (g.kind === 'project_metric') return `${project} · 历史最佳${g.metric_label ? ' · ' + g.metric_label : ''}${sample}`;
   if (g.kind === 'daily_score') return `${project} · 今日最高分${sample}`;
+  if (g.kind === 'daily_accuracy') return `${project} · 今日最高命中率${sample}`;
+  if (g.kind === 'daily_avg_accuracy') return `${project} · 今日平均命中率${sample}`;
   if (g.kind === 'daily_metric') return `${project} · 今日最佳${g.metric_label ? ' · ' + g.metric_label : ''}${sample}`;
   return `${project} · ${day ? '今日' : '本周'}`;
 }
@@ -1206,6 +1249,7 @@ function goalModalIsOpen(period) {
 function goalTargetUnit(kind, metricKey) {
   if (kind === 'weekly_count' || kind === 'daily_count') return '局';
   if (kind === 'weekly_minutes' || kind === 'daily_minutes') return '分钟';
+  if (GOAL_ACCURACY_KINDS.has(kind)) return '%';
   if (GOAL_SCORE_KINDS.has(kind)) return '分';
   if (GOAL_METRIC_KINDS.has(kind)) return (GOAL_METRIC_META[metricKey] || {}).unit || '';
   return '';
@@ -1213,6 +1257,7 @@ function goalTargetUnit(kind, metricKey) {
 function goalTargetPlaceholder(kind, metricKey) {
   if (kind === 'weekly_count' || kind === 'daily_count') return '例如 20';
   if (kind === 'weekly_minutes' || kind === 'daily_minutes') return '例如 120';
+  if (GOAL_ACCURACY_KINDS.has(kind)) return '例如 85';
   if (GOAL_AVG_KINDS.has(kind) || kind === 'project_score' || kind === 'daily_score') return '例如 80';
   if (metricKey === 'accuracy') return '例如 70';
   if (metricKey === 'avg_kill_time') return '例如 0.5';
@@ -1223,6 +1268,8 @@ function goalKindHint(kind, metricKey) {
   const day = kind.startsWith('daily_');
   if (kind === 'weekly_avg_score') return '按所选项目本周已确认分数求平均；不是最高分，也不是单局分数。';
   if (kind === 'daily_avg_score') return '按所选项目今天已确认分数求平均；不是最高分，也不是单局分数。';
+  if (kind === 'daily_avg_accuracy') return '按所选项目今天已确认的命中率（记录页的准确率）求平均；不是最高命中率，也不是单局命中率。';
+  if (kind === 'daily_accuracy') return '达到今天已确认的最高命中率即算完成；命中率取记录页的准确率。';
   if (kind === 'weekly_count' || kind === 'daily_count') return `按${day ? '今天' : '本周'}全部训练记录统计局数，不要求已确认分数。`;
   if (kind === 'weekly_minutes' || kind === 'daily_minutes') return `按${day ? '今天' : '本周'}全部训练记录的时长求和，不要求已确认分数。`;
   if (kind === 'project_score') return '达到历史已确认最高分即算完成（包含本周之前的全部记录）。';
@@ -1304,7 +1351,9 @@ function paintGoalModal(period, goals, formState = {}, focusTarget = false) {
     const unitEl = $('#goal-unit');
     unitEl.textContent = unit;
     unitEl.hidden = !unit;
-    $('#goal-target').placeholder = goalTargetPlaceholder(kind, metric);
+    const targetEl = $('#goal-target');
+    targetEl.placeholder = goalTargetPlaceholder(kind, metric);
+    targetEl.max = GOAL_ACCURACY_KINDS.has(kind) ? '100' : '';
     $('#goal-kind-hint').textContent = goalKindHint(kind, metric);
   };
   $('#goal-kind').addEventListener('change', syncGoalForm);
@@ -1316,6 +1365,7 @@ function paintGoalModal(period, goals, formState = {}, focusTarget = false) {
     const target = Number($('#goal-target').value);
     if (!Number.isFinite(target) || target <= 0) { toast('请填写大于 0 的目标值', 'error'); $('#goal-target').focus(); return; }
     const info = goalKindInfo(kind);
+    if (GOAL_ACCURACY_KINDS.has(kind) && target > 100) { toast('命中率目标不能超过 100', 'error'); $('#goal-target').focus(); return; }
     const body = { kind, target };
     if (info.requiresProject) {
       const pid = Number($('#goal-project').value);
@@ -1332,7 +1382,10 @@ function paintGoalModal(period, goals, formState = {}, focusTarget = false) {
       toast('目标已添加');
       try { await refreshGoalsState(); } catch (ignored) {}
       if (goalModalIsOpen(period)) paintGoalModal(period, state.training.goals, keep, true);
-      else if (!document.querySelector('#goal-modal') && state.view === 'training') renderTraining();
+      else if (!document.querySelector('#goal-modal')) {
+        if (state.view === 'training') renderTraining();
+        else if (state.view === 'overview') renderOverview();
+      }
     } catch (err) {
       toast(err.message, 'error');
       const again = $('#goal-add'); if (again) { again.disabled = false; again.textContent = '添加目标'; }
@@ -1347,7 +1400,10 @@ function paintGoalModal(period, goals, formState = {}, focusTarget = false) {
       toast('目标已删除');
       try { await refreshGoalsState(); } catch (ignored) {}
       if (goalModalIsOpen(period)) paintGoalModal(period, state.training.goals, keep, true);
-      else if (!document.querySelector('#goal-modal') && state.view === 'training') renderTraining();
+      else if (!document.querySelector('#goal-modal')) {
+        if (state.view === 'training') renderTraining();
+        else if (state.view === 'overview') renderOverview();
+      }
     } catch (err) {
       toast(err.message, 'error');
       btn.disabled = false;

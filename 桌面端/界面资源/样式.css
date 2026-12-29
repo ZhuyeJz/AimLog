@@ -1174,6 +1174,20 @@ input.input::placeholder, textarea.input::placeholder { color: var(--faint); }
 .ai-stat-summary { margin-top: 5px; color: var(--body); font-size: 12px; line-height: 1.55; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .ai-stat-empty { margin-top: 6px; color: var(--muted); font-size: 12.5px; }
 
+/* ------------------------------------------------- 总览：今日目标（每日目标） */
+.stat-card.stat-goal { cursor: pointer; text-align: left; transition: border-color .15s ease; }
+.stat-card.stat-goal:hover { border-color: var(--accent); }
+.stat-card.stat-goal:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.goal-stat-label { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; white-space: normal; }
+.goal-stat-go { margin-left: auto; color: var(--muted); font-size: 10px; font-weight: 500; white-space: nowrap; }
+.stat-card.stat-goal:hover .goal-stat-go { color: var(--accent); }
+.goal-stat-focus { display: flex; align-items: flex-start; gap: 8px; margin-top: 5px; font-size: 12px; line-height: 1.45; }
+.goal-stat-title { min-width: 0; overflow-wrap: anywhere; color: var(--body); }
+.goal-stat-focus b { margin-left: auto; flex: none; font-family: "Chakra Petch", "Microsoft YaHei UI", sans-serif; font-size: 14px; font-weight: 600; line-height: 1.45; color: var(--text); }
+.goal-stat-progress { margin-top: 6px; }
+.goal-stat-empty { margin-top: 6px; color: var(--muted); font-size: 12.5px; }
+.stat-card.stat-goal .stat-sub { white-space: normal; line-height: 1.5; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+
 /* ------------------------------------------------------------ 自动复盘 */
 .auto-master { display: inline-flex; align-items: center; gap: 9px; flex: none; font-size: 12px; color: var(--body-label); white-space: nowrap; padding-top: 2px; cursor: pointer; }
 .auto-master .switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }

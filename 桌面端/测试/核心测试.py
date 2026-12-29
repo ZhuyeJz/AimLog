@@ -1493,7 +1493,7 @@ class VideoBreakdownUiTests(unittest.TestCase):
                        ".vb-frames {", ".vb-compare {", ".vb-practice {", ".vb-missing {", ".guide-entry-video {"):
             self.assertIn(needle, css)
         self.assertIn("--body", css[css.index(".vb-summary"):css.index(".vb-summary") + 200])
-        self.assertEqual(html.count("?v=20261228-firstrecord"), 2)
+        self.assertEqual(html.count("?v=20261229-dailygoal"), 2)
 
 
 class RawInputActionTests(TempDataCase):
@@ -6701,7 +6701,7 @@ class ConclusionFirstReviewTests(unittest.TestCase):
         self.assertIn(".review-limits > summary", self.css)
         self.assertIn("border-left: 3px solid var(--accent)", self.css)
         versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
-        self.assertEqual(versions, ["20261228-firstrecord", "20261228-firstrecord"])
+        self.assertEqual(versions, ["20261229-dailygoal", "20261229-dailygoal"])
 
 
 class LongCopyContrastTests(unittest.TestCase):
@@ -6855,14 +6855,19 @@ class AutoReviewUiTests(unittest.TestCase):
         self.assertIn("/api/ai/latest-report", overview)
         self.assertIn("overviewAiCardHtml(latestData)", overview)
         row = overview[overview.index('<div class="stat-row">'):overview.index('<div class="ov-bottom">')]
-        labels = ["今日局数", "今日时长", "本周新纪录", "累计与项目", "待确认记录"]
+        labels = ["今日局数", "今日时长", "本周新纪录", "累计与项目"]
         positions = [row.index(x) for x in labels]
-        self.assertEqual(positions, sorted(positions), "六张统计卡顺序应为 今日→本周→累计→待确认→AI 复盘")
-        self.assertLess(row.index("待确认记录"), row.index("overviewAiCardHtml(latestData)"))
+        self.assertEqual(positions, sorted(positions), "六张统计卡顺序应为 今日→本周→累计→今日目标→AI 复盘")
+        self.assertLess(row.index("累计与项目"), row.index("overviewDailyGoalCardHtml(goalsData?.goals || [])"))
+        self.assertLess(row.index("overviewDailyGoalCardHtml(goalsData?.goals || [])"), row.index("overviewAiCardHtml(latestData)"))
+        self.assertNotIn("待确认记录", row, "总览卡片行的待确认记录应已换成今日目标模块")
         self.assertNotIn("本周新纪录", row[:row.index("今日局数")])
         self.assertNotIn("今日有效成绩", row)
         self.assertIn("aiCard.addEventListener('click', open)", overview)
         self.assertIn("aiCard.addEventListener('keydown'", overview)
+        self.assertIn("openGoalModal('day')", overview)
+        self.assertIn("goalCard.addEventListener('click', open)", overview)
+        self.assertIn("goalCard.addEventListener('keydown'", overview)
 
         card = self._js_fn(self.js, "overviewAiCardHtml", "openAiReport")
         for needle in ("latest.summary", "ai-stat-summary", "查看 →", "data-ai-review-kind", "data-ai-review-id",
@@ -6963,7 +6968,7 @@ class AutoReviewUiTests(unittest.TestCase):
         self.assertIn("-webkit-line-clamp: 2", self.css)
         self.assertIn("grid-template-columns: repeat(6, minmax(0, 1fr))", self.css)
         versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
-        self.assertEqual(versions, ["20261228-firstrecord", "20261228-firstrecord"])
+        self.assertEqual(versions, ["20261229-dailygoal", "20261229-dailygoal"])
 
 
 class ExtremeTagColorTests(unittest.TestCase):
@@ -7014,7 +7019,7 @@ class ExtremeTagColorTests(unittest.TestCase):
         self.assertTrue(plain)
         self.assertTrue(all("最低" not in text for text in plain), plain)
         versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
-        self.assertEqual(versions, ["20261228-firstrecord", "20261228-firstrecord"])
+        self.assertEqual(versions, ["20261229-dailygoal", "20261229-dailygoal"])
 
 
 class GoalTests(TempDataCase):
@@ -7157,6 +7162,80 @@ class GoalTests(TempDataCase):
             self.assertEqual(g["progress"], 0.0, kind)
             self.assertFalse(g["done"], kind)
         self.assertAlmostEqual(self._goal(tomorrow, "weekly_avg_score", 90)["current"], 90.0)
+
+    @mock.patch.object(timeutil, "now_local", return_value=datetime(2026, 12, 28, 12, 0))
+    def test_daily_accuracy_goals_average_and_max_today_confirmed(self, _now):
+        """每日目标新增项目平均命中率 / 最高命中率：只取今天所选项目的已确认准确率（accuracy）。"""
+        r1 = self.add_round("acc:1", game="kovaaks", project="AccProj", score=80, ended="2026-12-28T10:00:00+08:00")
+        r2 = self.add_round("acc:2", game="kovaaks", project="AccProj", score=90, ended="2026-12-28T10:05:00+08:00")
+        r3 = self.add_round("acc:3", game="kovaaks", project="AccProj", score=100, ended="2026-12-28T10:10:00+08:00")
+        r4 = self.add_round("acc:pending", game="kovaaks", project="AccProj", score=70, ended="2026-12-28T10:15:00+08:00")
+        r5 = self.add_round("acc:old", game="kovaaks", project="AccProj", score=120, ended="2026-12-27T10:00:00+08:00")
+        r6 = self.add_round("acc:other", game="kovaaks", project="AccOther", score=50, ended="2026-12-28T10:20:00+08:00")
+        self.add_round("acc:missing", game="kovaaks", project="AccProj", score=None, ended="2026-12-28T10:25:00+08:00")
+        for rid, value in ((r1, 60.0), (r2, 75.0), (r3, 90.0), (r4, 99.0), (r5, 30.0), (r6, 100.0)):
+            self._add_metric(rid, "accuracy", value, state="pending" if rid == r4 else "confirmed")
+        rz = self.add_round("acc:zero", game="kovaaks", project="AccZero", score=10, ended="2026-12-28T10:30:00+08:00")
+        self._add_metric(rz, "accuracy", 0.0)
+        pid = self._pid("AccProj")
+        zpid = self._pid("AccZero")
+
+        for body in (
+            {"kind": "daily_avg_accuracy", "target": 75, "project_id": pid},
+            {"kind": "daily_accuracy", "target": 85, "project_id": pid},
+            {"kind": "daily_accuracy", "target": 95, "project_id": pid},
+            {"kind": "daily_avg_accuracy", "target": 50, "project_id": zpid},
+            {"kind": "daily_accuracy", "target": 100, "project_id": zpid},
+        ):
+            status, payload = service.api_goal_create(self.conn, body)
+            self.assertEqual(status, 200, payload)
+        for kind in ("daily_accuracy", "daily_avg_accuracy"):
+            status, payload = service.api_goal_create(self.conn, {"kind": kind, "target": 80})
+            self.assertEqual(status, 400, payload)
+            self.assertIn("项目", payload["error"])
+            status, payload = service.api_goal_create(self.conn, {"kind": kind, "target": 100.1, "project_id": pid})
+            self.assertEqual(status, 400, payload)
+            self.assertIn("100", payload["error"])
+        status, dup = service.api_goal_create(self.conn, {"kind": "daily_avg_accuracy", "target": 75, "project_id": pid})
+        self.assertEqual(status, 400)
+        self.assertIn("已存在", dup["error"])
+        stored = self.conn.execute(
+            "SELECT metric_key, period FROM goals WHERE kind IN ('daily_accuracy', 'daily_avg_accuracy')"
+        ).fetchall()
+        self.assertTrue(stored)
+        self.assertTrue(all((r[0], r[1]) == ("accuracy", "day") for r in stored), [tuple(r) for r in stored])
+
+        goals = analytics.goals_with_progress(self.conn, today=self.TODAY)
+        avg = self._goal(goals, "daily_avg_accuracy", 75)
+        self.assertEqual((avg["period"], avg["scope"], avg["direction"], avg["unit"], avg["metric_key"]),
+                         ("day", "period", "higher", "%", "accuracy"))
+        self.assertEqual((avg["title"], avg["kind_label"]), ("项目平均命中率", "项目平均命中率"))
+        self.assertEqual((avg["sample"], avg["current"], avg["done"]), (3, 75.0, True))
+        self.assertAlmostEqual(avg["progress"], 100.0)
+        high = self._goal(goals, "daily_accuracy", 85)
+        self.assertEqual((high["title"], high["sample"], high["current"], high["done"]),
+                         ("项目最高命中率", 3, 90.0, True))
+        self.assertAlmostEqual(high["progress"], 100.0)
+        high_wait = self._goal(goals, "daily_accuracy", 95)
+        self.assertAlmostEqual(high_wait["current"], 90.0)
+        self.assertFalse(high_wait["done"])
+        self.assertAlmostEqual(high_wait["progress"], 90.0 / 95.0 * 100.0)
+        # 0% 是有效已确认命中率：已计入 1 局，均值/最高都为 0，不能因为数值为 0 被当成无样本。
+        zero = next(g for g in goals if g["kind"] == "daily_avg_accuracy" and g["project_name"] == "AccZero")
+        self.assertEqual((zero["sample"], zero["current"], zero["done"], zero["progress"]), (1, 0.0, False, 0.0))
+        zero_high = next(g for g in goals if g["kind"] == "daily_accuracy" and g["project_name"] == "AccZero")
+        self.assertEqual((zero_high["sample"], zero_high["current"], zero_high["done"]), (1, 0.0, False))
+        # 命中率目标与其它项目目标一样跟随当前游戏筛选。
+        aim = analytics.goals_with_progress(self.conn, today=self.TODAY, game="aimlabs")
+        self.assertNotIn("daily_accuracy", {g["kind"] for g in aim})
+        self.assertNotIn("daily_avg_accuracy", {g["kind"] for g in aim})
+
+        # 跨天重置：昨天的 30% 不计入，今天没有样本时平均/最高命中率都为空、进度 0。
+        tomorrow = analytics.goals_with_progress(self.conn, today=date(2026, 12, 29))
+        for kind, target in (("daily_avg_accuracy", 75), ("daily_accuracy", 85)):
+            g = self._goal(tomorrow, kind, target)
+            self.assertIsNone(g["current"], kind)
+            self.assertEqual((g["sample"], g["progress"], g["done"]), (0, 0.0, False), kind)
 
     @mock.patch.object(timeutil, "now_local", return_value=datetime(2026, 12, 28, 12, 0))
     def test_goal_api_validates_and_stores_period(self, _now):
@@ -7349,6 +7428,59 @@ class GoalUiTests(unittest.TestCase):
         for needle in ("refreshTrainingOnDayChange", "visibilitychange", "setInterval(refreshTrainingOnDayChange, 60000)"):
             self.assertIn(needle, static)
 
+    def test_accuracy_goal_options_and_explanations(self):
+        self.assertIn("['daily_avg_accuracy', '项目平均命中率']", self.js)
+        self.assertIn("['daily_accuracy', '项目最高命中率']", self.js)
+        self.assertNotIn("weekly_avg_accuracy", self.js)
+        self.assertIn("GOAL_ACCURACY_KINDS", self.js)
+        hint = self._js_fn(self.js, "goalKindHint", "goalFormStateFromDom")
+        self.assertIn("按所选项目今天已确认的命中率（记录页的准确率）求平均", hint)
+        self.assertIn("不是最高命中率，也不是单局命中率", hint)
+        self.assertIn("达到今天已确认的最高命中率即算完成", hint)
+        meta = self._js_fn(self.js, "goalMeta", "goalCardHtml")
+        self.assertIn("今日最高命中率${sample}", meta)
+        self.assertIn("今日平均命中率${sample}", meta)
+        fmt = self._js_fn(self.js, "goalValueText", "goalAmountText")
+        self.assertIn("GOAL_ACCURACY_KINDS.has(g.kind)", fmt)
+        self.assertIn("fmtNum(value, precise ? 3 : 1)", fmt)
+        unit = self._js_fn(self.js, "goalTargetUnit", "goalTargetPlaceholder")
+        self.assertIn("GOAL_ACCURACY_KINDS.has(kind)", unit)
+        self.assertIn("return '%'", unit)
+        self.assertIn("return '例如 85'", self._js_fn(self.js, "goalTargetPlaceholder", "goalKindHint"))
+        info = self._js_fn(self.js, "goalKindInfo", "goalValueText")
+        self.assertIn("GOAL_PROJECT_KINDS.has(kind)", info)
+        self.assertIn("usesMetric: GOAL_METRIC_KINDS.has(kind)", info)
+        self.assertIn("daily_accuracy", self.js[self.js.index("const GOAL_PROJECT_KINDS"):self.js.index("const GOAL_METRIC_KINDS")])
+        self.assertIn("daily_avg_accuracy", self.js[self.js.index("const GOAL_PROJECT_KINDS"):self.js.index("const GOAL_METRIC_KINDS")])
+        paint = self._js_fn(self.js, "paintGoalModal", "openGoalModal")
+        self.assertIn("targetEl.max = GOAL_ACCURACY_KINDS.has(kind) ? '100' : ''", paint)
+        self.assertIn("命中率目标不能超过 100", paint)
+
+    def test_overview_daily_goal_card_and_modal_jump(self):
+        overview = self._js_fn(self.js, "renderOverview", "bindRoundTrigger")
+        self.assertIn("api('/api/goals' + gameQ)", overview)
+        self.assertIn("goalsData.today", overview)
+        self.assertIn("state.training.goalCtx", overview)
+        self.assertIn("overviewDailyGoalCardHtml(goalsData?.goals || [])", overview)
+        self.assertIn("openGoalModal('day')", overview)
+        self.assertNotIn("待确认记录", overview)
+        self.assertIn("待确认 · 缺分数", overview, "hero 小统计里的待确认信息应保留")
+        self.assertIn("setNavCount(totals.pending + totals.incomplete)", overview, "侧栏待确认角标应保留")
+        card = self._js_fn(self.js, "overviewDailyGoalCardHtml", "renderOverview")
+        for needle in ('id="ov-daily-goal"', 'data-open-goal="day"', 'role="button" tabindex="0"', "今日目标",
+                       "查看 →", "添加 →", "还没有今日目标", "goal-stat-focus", "goal-stat-progress",
+                       "goalPct", "goalProgressTexts", "已达成", "goalPeriod(g) === 'day'"):
+            self.assertIn(needle, card)
+        paint = self._js_fn(self.js, "paintGoalModal", "openGoalModal")
+        self.assertIn("state.view === 'overview'", paint)
+        self.assertIn("renderOverview()", paint)
+        static = self._js_fn(self.js, "bindStatic", "scanNow")
+        self.assertIn("state.view === 'overview'", static)
+        self.assertIn("renderOverview()", static)
+        for sel in (".stat-card.stat-goal", ".goal-stat-label", ".goal-stat-focus", ".goal-stat-progress",
+                    ".goal-stat-go", ".goal-stat-empty"):
+            self.assertIn(sel, self.css)
+
     def test_modal_styles_and_resource_versions(self):
         for sel in (".goal-dock", ".goal-mini", ".goal-mini-day", ".goal-mini-focus", ".goal-done-tag",
                     ".goal-modal", ".goal-form-grid", ".goal-target-wrap", ".goal-form-hint",
@@ -7358,7 +7490,7 @@ class GoalUiTests(unittest.TestCase):
         self.assertIn("max-width: 560px", self.css)
         self.assertIn('id="toast-root" class="toast-root"', self.html, "浮层里的添加/删除提示需要可定位的 toast 容器")
         versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
-        self.assertEqual(versions, ["20261228-firstrecord", "20261228-firstrecord"])
+        self.assertEqual(versions, ["20261229-dailygoal", "20261229-dailygoal"])
 
 
 class FirstRecordLabelTests(ExtraKeepHelpers, TempDataCase):
@@ -7460,7 +7592,7 @@ class FirstRecordTagTests(unittest.TestCase):
         self.assertIn("界面标为「首次纪录」", self.js)
         self.assertIn("才标「突破」", self.js)
         versions = re.findall(r'/(?:样式\.css|界面\.js)\?v=([^"&]+)', self.html)
-        self.assertEqual(versions, ["20261228-firstrecord", "20261228-firstrecord"])
+        self.assertEqual(versions, ["20261229-dailygoal", "20261229-dailygoal"])
 
 
 class SummaryPbOrderTests(TempDataCase):

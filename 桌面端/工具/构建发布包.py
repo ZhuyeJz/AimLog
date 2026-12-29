@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DESKTOP = ROOT / "桌面端"
-VERSION = "0.6.12"
+VERSION = "0.6.13"
 SLUG = f"瞄准日志-{VERSION}-Windows64位"
 RUNTIME_ZIP = ROOT / "运行时" / "Python3.13.7嵌入式运行时.zip"
 
@@ -91,7 +91,7 @@ def build() -> None:
         "sha256": digest,
         "released_at": time.strftime("%Y-%m-%d"),
         "min_os": "Windows 10 / 11 x64",
-        "notes": "0.6.12：记录页自动保留标签改为等录像裁片全部完成后再显示——某个项目还有新对局在等待裁片出视频时，该项目的最高/最低、日/周/月极值、突破、每日最佳等自动标签先全部隐藏，等这批视频全部处理完成后再一次性显示最终结果；只延迟展示，不影响录像保留/清理判定，其他项目照常显示。保留 0.6.11 的新纪录最新在前及此前全部功能。",
+        "notes": "0.6.13：总览页「待确认记录」卡改为「今日目标」模块——显示焦点目标进度、已达成数量与当前/目标值，点击或回车打开今日目标浮层查看、添加或删除，关闭后自动刷新并跟随当前游戏筛选；侧栏角标与记录页的待确认信息保留。每日目标新增「项目平均命中率」与「项目最高命中率」两种目标：按所选项目当天已确认的准确率（记录页的命中率）求平均或取最高，待确认、缺分、其它项目与其它日期不计入，跨天自动重置。保留 0.6.12 的待视频完成前隐藏自动保留标签及此前全部功能。",
     }
     (releases / "版本清单.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 

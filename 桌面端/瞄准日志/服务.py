@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 from . import 分析 as analytics, 录制 as capture, 数据库 as db, 数据迁移 as datamove, 导入 as importer, 文字识别 as ocr, 路径 as paths, 录像保留 as retention, 时间工具 as timeutil, AI复盘 as ai, 对比复盘 as group_ai, 局内表现 as performance, 训练法 as guides, 动作分析 as action, 教练对照 as coach, 自动复盘 as auto_review
 
-APP_VERSION = "0.6.12"
+APP_VERSION = "0.6.13"
 DEFAULT_PORT = 52731
 _quit_callback: Callable[[], None] | None = None
 _server_ref: "AimLogHTTPServer | None" = None
@@ -329,6 +329,8 @@ def api_goal_create(conn: sqlite3.Connection, body: dict) -> tuple[int, dict]:
         return _error("目标值无效")
     if not math.isfinite(target) or target <= 0:
         return _error("目标必须大于 0")
+    if kind in ("daily_accuracy", "daily_avg_accuracy") and target > 100:
+        return _error("命中率目标不能超过 100")
     project_id = None
     if kind in analytics.GOAL_PROJECT_KINDS:
         raw_project = body.get("project_id")
@@ -351,6 +353,9 @@ def api_goal_create(conn: sqlite3.Connection, body: dict) -> tuple[int, dict]:
         if importer.METRIC_DEFS[raw_metric].get("direction") == "neutral":
             return _error("该指标不支持目标")
         metric_key = raw_metric
+    elif kind in ("daily_accuracy", "daily_avg_accuracy"):
+        # 两类命中率目标固定取准确率指标；落库也写 accuracy，避免直接查库/备份被误读成 score。
+        metric_key = "accuracy"
     period = analytics.GOAL_PERIOD[kind]
     dup = conn.execute(
         """SELECT 1 FROM goals WHERE active = 1 AND kind = ? AND COALESCE(project_id, 0) = ?

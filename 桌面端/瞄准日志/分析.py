@@ -24,10 +24,13 @@ GOAL_PERIOD = {
     "daily_minutes": "day",
     "daily_score": "day",
     "daily_avg_score": "day",
+    "daily_accuracy": "day",
+    "daily_avg_accuracy": "day",
     "daily_metric": "day",
 }
 GOAL_KINDS = tuple(GOAL_PERIOD)
-GOAL_PROJECT_KINDS = {"project_score", "weekly_avg_score", "project_metric", "daily_score", "daily_avg_score", "daily_metric"}
+GOAL_PROJECT_KINDS = {"project_score", "weekly_avg_score", "project_metric", "daily_score", "daily_avg_score",
+                      "daily_metric", "daily_accuracy", "daily_avg_accuracy"}
 GOAL_DEFAULT_TITLES = {
     "weekly_count": "本周训练局数",
     "weekly_minutes": "本周训练分钟",
@@ -38,6 +41,8 @@ GOAL_DEFAULT_TITLES = {
     "daily_minutes": "今日训练分钟",
     "daily_score": "今日项目最高分",
     "daily_avg_score": "今日项目平均分",
+    "daily_accuracy": "项目最高命中率",
+    "daily_avg_accuracy": "项目平均命中率",
     "daily_metric": "今日项目指标",
 }
 
@@ -678,13 +683,16 @@ def goals_with_progress(conn: sqlite3.Connection, today: date | None = None, gam
             d["unit"] = "分钟"
             d["sample"] = len(cur)
         elif kind in ("project_score", "weekly_avg_score", "daily_score", "daily_avg_score",
-                      "project_metric", "daily_metric"):
+                      "project_metric", "daily_metric", "daily_accuracy", "daily_avg_accuracy"):
             # 旧 project_* 目标是“历史最高/最佳分”（不按周截断）；新平均分和日目标按周期统计。
             legacy_all_time = kind in ("project_score", "project_metric")
             if kind in ("project_score", "daily_score"):
                 key = "score"
             elif kind in ("weekly_avg_score", "daily_avg_score"):
                 key = "score"
+            elif kind in ("daily_accuracy", "daily_avg_accuracy"):
+                # 目标里的“命中率”就是记录页的准确率（accuracy = 命中数 / 发射数，0–100）。
+                key = "accuracy"
             else:
                 key = row_metric_key
             meta = metric_meta(key)
@@ -699,7 +707,7 @@ def goals_with_progress(conn: sqlite3.Connection, today: date | None = None, gam
             vals = _goal_confirmed_values(rounds, key)
             d["sample"] = len(vals)
             if vals:
-                if kind in ("weekly_avg_score", "daily_avg_score"):
+                if kind in ("weekly_avg_score", "daily_avg_score", "daily_avg_accuracy"):
                     current = sum(vals) / len(vals)
                     d["direction"] = "higher"
                 elif meta["direction"] == "lower":
