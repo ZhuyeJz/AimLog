@@ -148,6 +148,37 @@ figcaption span { color: var(--faint); font-size: 11px; }
 .gallery-grid figcaption span { font-size: 10.5px; }
 .demo-note { color: var(--faint); font-size: 10.5px; margin: 12px 0 0; }
 
+.architecture-section { padding-top: 84px; }
+.architecture-figure { margin: 0; }
+.architecture-scroll-hint { display: none; }
+.architecture-frame {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card-2);
+  padding: 10px;
+  scrollbar-color: #3a4353 transparent;
+}
+.architecture-frame:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.architecture-frame svg { width: 100%; min-width: 960px; display: block; border-radius: 6px; }
+.architecture-figure figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 12px 2px 0;
+  border-top: 0;
+  color: var(--faint);
+  font-size: 11.5px;
+  line-height: 1.8;
+}
+.architecture-figure figcaption b { color: var(--muted); font-weight: 600; }
+.architecture-figure figcaption span { display: inline; margin-top: 0; color: var(--faint); font-size: 11.5px; }
+
 .download-section { padding-top: 112px; padding-bottom: 22px; }
 .download-card { display: grid; grid-template-columns: 1.25fr .75fr; position: relative; overflow: hidden; border-radius: 14px; border: 1px solid #323a49; background: linear-gradient(115deg, #181b23, #13171e 63%, #1d1820); padding: 44px 46px; }
 .download-card::before { content: ""; position: absolute; inset: 0; background-image: linear-gradient(rgba(255, 255, 255, .025) 1px, transparent 1px), linear-gradient(90deg, rgba(255, 255, 255, .025) 1px, transparent 1px); background-size: 40px 40px; mask-image: linear-gradient(90deg, #000, transparent 78%); pointer-events: none; }
@@ -244,6 +275,26 @@ figcaption span { color: var(--faint); font-size: 11px; }
   .gallery-main figcaption, .gallery-grid figcaption { padding-left: 12px; padding-right: 12px; }
   figcaption { display: block; }
   figcaption span { display: block; margin-top: 2px; }
+  .architecture-frame { padding: 8px; }
+  .architecture-scroll-hint {
+    display: block;
+    margin: 0 2px 8px;
+    text-align: right;
+    color: var(--accent);
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.7;
+  }
+  .architecture-figure figcaption { padding-top: 10px; font-size: 11px; }
+  .architecture-figure figcaption span { display: inline; font-size: 11px; }
   .footer-inner { padding: 25px 18px; }
   .gallery-grid img { aspect-ratio: 16 / 10; }
+}
+
+@media (min-width: 761px) and (max-width: 1140px) {
+  .architecture-frame {
+    width: calc(100% + 32px);
+    margin-inline: -16px;
+    padding: 2px;
+  }
 }

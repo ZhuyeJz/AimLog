@@ -50,6 +50,6 @@ const navObs = new IntersectionObserver(entries => {
     navLinks.forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#' + entry.target.id));
   }
 }, { rootMargin: '-20% 0px -65% 0px' });
-['features', 'screens', 'keep', 'download', 'faq'].forEach(id => { const el = document.getElementById(id); if (el) navObs.observe(el); });
+['features', 'architecture', 'screens', 'keep', 'download', 'faq'].forEach(id => { const el = document.getElementById(id); if (el) navObs.observe(el); });
 
 loadRelease();

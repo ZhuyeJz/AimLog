@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#0D0F13">
   <title>AimLog · 把每一局瞄准训练变成看得见的进步</title>
   <link rel="icon" type="image/png" href="资源/图标/瞄准日志-64.png">
-  <link rel="stylesheet" href="样式.css">
+  <link rel="stylesheet" href="样式.css?v=20261230-arch">
 </head>
 <body>
 <header class="site-header" id="top">
@@ -18,6 +18,7 @@
     </a>
     <nav class="site-nav" id="site-nav" aria-label="页面导航">
       <a href="#features">功能</a>
+      <a href="#architecture">架构</a>
       <a href="#screens">界面</a>
       <a href="#keep">录像保留</a>
       <a href="#download">下载</a>
@@ -151,9 +152,201 @@
     <div class="section-head compact"><div><div class="eyebrow">使用方式</div><h2>装上，然后去打游戏。</h2></div><p>没有复杂的导入向导。第一次扫描之后，它就在托盘里安静等你。</p></div>
     <div class="steps">
       <div class="step"><span class="step-no">01</span><h3>安装并确认保留方式</h3><p>双击 安装.cmd，默认开启登录后静默自启。安装后第一次手动打开，会弹窗让你选择录像保留方式和录音来源。</p></div>
-      <div class="step"><span class="step-no">02</span><h3>像平时一样练习</h3><p>打开 Aimlabs 或 KovaaK's。窗口进入前台时开始录制，一局结束自动读取本地文件、截图并识别结算页。没有覆盖层、没有键盘鼠标模拟。</p></div>
+      <div class="step"><span class="step-no">02</span><h3>像平时一样练习</h3><p>打开 Aimlabs 或 KovaaK's。窗口进入前台时开始录制，一局结束自动读取本地结算文件。没有覆盖层、没有键盘鼠标模拟。</p></div>
       <div class="step"><span class="step-no">03</span><h3>回来，看这一局和这一段路</h3><p>切回总览看今天；去趋势点击曲线上的点打开录像；在总结里切换到周 / 月 / 年；在训练页安排下一周。</p></div>
     </div>
+  </section>
+
+  <section class="section architecture-section" id="architecture">
+    <div class="section-head">
+      <div><div class="eyebrow">系统架构</div><h2>本地优先，<br>需要时再让 AI 加入。</h2></div>
+      <p>从游戏画面与本地结算文件，到本机数据、分析与可选 AI 复盘：AimLog 在本机完成采集、存储、统计与训练管理。AI 复盘默认不发起请求，只有你主动启用并生成时，才会把结构化复盘证据发给 DeepSeek；视频、音频、截图与原始文件留在本机。</p>
+    </div>
+    <figure class="architecture-figure">
+      <p class="architecture-scroll-hint">左右滑动查看完整架构图 →</p>
+      <div class="architecture-frame" tabindex="0" role="region" aria-label="AimLog 系统架构图，可左右滑动查看">
+        <svg viewBox="0 0 960 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="aimlog-architecture-title aimlog-architecture-desc">
+                <title id="aimlog-architecture-title">AimLog 系统架构</title>
+                <desc id="aimlog-architecture-desc">从 Aimlabs 与 KovaaK's 的窗口画面和本地结算文件，到本机数据、分析与可选 AI 复盘，展示 AimLog 本地优先的数据流与 DeepSeek 的按需发送边界。</desc>
+                <defs>
+                  <marker id="aimlog-arch-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#9AA3B2"/></marker>
+                  <marker id="aimlog-arch-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#FF5A5A"/></marker>
+                  <marker id="aimlog-arch-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4C9AFF"/></marker>
+                </defs>
+
+                <rect x="0" y="0" width="960" height="600" fill="#0D0F13"/>
+
+                <!-- 本机边界：六类本地能力都在此范围内 -->
+                <rect x="200" y="56" width="688" height="328" rx="8" fill="rgba(236,238,242,0.02)" stroke="#596475" stroke-width="0.8"/>
+
+                <!-- 连线：先画箭头，再画节点，保证线在盒子下面 -->
+                <!-- 游戏客户端 → 采集与导入 -->
+                <line x1="168" y1="132" x2="216" y2="132" stroke="#9AA3B2" stroke-width="1.2" marker-end="url(#aimlog-arch-arrow)"/>
+                <!-- 本地后台服务 → 采集与导入（调度/扫描） -->
+                <line x1="392" y1="152" x2="344" y2="152" stroke="#9AA3B2" stroke-width="1.2" marker-end="url(#aimlog-arch-arrow)"/>
+                <!-- 桌面界面 → 本地后台服务（本机 API） -->
+                <line x1="744" y1="132" x2="520" y2="132" stroke="#9AA3B2" stroke-width="1.2" marker-end="url(#aimlog-arch-arrow)"/>
+                <!-- 采集与导入 → 本机数据 -->
+                <path d="M 280,180 V 268 Q 280,276 288,276 H 392" fill="none" stroke="#9AA3B2" stroke-width="1.2" marker-end="url(#aimlog-arch-arrow)"/>
+                <!-- 本地后台服务 → 本机数据 -->
+                <line x1="424" y1="180" x2="424" y2="252" stroke="#9AA3B2" stroke-width="1.2" marker-end="url(#aimlog-arch-arrow)"/>
+                <!-- 本地后台服务 → 分析与训练 -->
+                <path d="M 456,180 V 212 Q 456,220 464,220 H 624 Q 632,220 632,228 V 252" fill="none" stroke="#9AA3B2" stroke-width="1.2" marker-end="url(#aimlog-arch-arrow)"/>
+                <!-- 本地后台服务 → AI 复盘 -->
+                <path d="M 488,180 V 186 Q 488,194 496,194 H 712 Q 720,194 720,202 V 264 Q 720,272 728,272 H 744" fill="none" stroke="#9AA3B2" stroke-width="1.2" marker-end="url(#aimlog-arch-arrow)"/>
+                <!-- 分析与训练 → 本机数据 -->
+                <line x1="568" y1="294" x2="520" y2="294" stroke="#9AA3B2" stroke-width="1.2" marker-end="url(#aimlog-arch-arrow)"/>
+                <!-- AI 复盘 → 本机数据 -->
+                <path d="M 744,304 H 724 Q 716,304 716,312 V 356 Q 716,364 708,364 H 480 Q 472,364 472,356 V 336" fill="none" stroke="#9AA3B2" stroke-width="1.2" marker-end="url(#aimlog-arch-arrow)"/>
+                <!-- AI 复盘 → DeepSeek API（可选外发） -->
+                <line x1="808" y1="336" x2="808" y2="408" stroke="#4C9AFF" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#aimlog-arch-arrow-link)"/>
+
+                <!-- 连线标签：中文标签用 12px 无衬线，蒙版与线保留 6–8px 间距 -->
+                <rect x="174" y="110" width="36" height="16" rx="2" fill="#0D0F13"/>
+                <text x="192" y="122" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">输入</text>
+
+                <rect x="350" y="130" width="36" height="16" rx="2" fill="#0D0F13"/>
+                <text x="368" y="142" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">扫描</text>
+
+                <rect x="600" y="110" width="64" height="16" rx="2" fill="#0D0F13"/>
+                <text x="632" y="122" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">本机 API</text>
+
+                <rect x="306" y="254" width="68" height="16" rx="2" fill="#0D0F13"/>
+                <text x="340" y="266" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">录像/指标</text>
+
+                <rect x="384" y="208" width="32" height="16" rx="2" fill="#0D0F13"/>
+                <text x="400" y="220" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">读写</text>
+
+                <rect x="510" y="198" width="68" height="16" rx="2" fill="#0D0F13"/>
+                <text x="544" y="210" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">统计/保留</text>
+
+                <rect x="574" y="172" width="60" height="16" rx="2" fill="#0D0F13"/>
+                <text x="604" y="184" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">复盘任务</text>
+
+                <rect x="528" y="272" width="32" height="16" rx="2" fill="#0D0F13"/>
+                <text x="544" y="284" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">查询</text>
+
+                <rect x="560" y="342" width="68" height="16" rx="2" fill="#0D0F13"/>
+                <text x="594" y="354" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">证据/报告</text>
+
+                <rect x="816" y="354" width="60" height="16" rx="2" fill="#0D0F13"/>
+                <text x="846" y="366" fill="#4C9AFF" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">仅传证据</text>
+
+                <!-- 区域标签 -->
+                <rect x="212" y="60" width="148" height="16" rx="2" fill="#0D0F13"/>
+                <text x="218" y="73" fill="#8C97A8" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif">AIMLOG · 本机桌面端</text>
+
+                <!-- 隐私边界注释 -->
+                <text x="216" y="420" fill="#8C97A8" font-size="8" font-weight="500" letter-spacing="0.14em" font-family="'Chakra Petch', Consolas, ui-monospace, monospace">LOCAL-FIRST</text>
+                <text x="216" y="440" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif">视频、音频、截图与原始文件留在本机。</text>
+                <text x="216" y="458" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif">启用 AI 复盘并生成时，才按需发送结构化复盘证据。</text>
+
+                <!-- 节点 1：游戏客户端（外部输入） -->
+                <g>
+                  <rect x="40" y="96" width="128" height="84" rx="6" fill="#0D0F13"/>
+                  <rect x="40" y="96" width="128" height="84" rx="6" fill="rgba(154,163,178,0.10)" stroke="#9AA3B2" stroke-width="1"/>
+                  <rect x="48" y="104" width="36" height="12" rx="2" fill="transparent" stroke="rgba(154,163,178,0.45)" stroke-width="0.8"/>
+                  <text x="66" y="113" fill="#9AA3B2" font-size="8" font-weight="500" letter-spacing="0.08em" font-family="'Chakra Petch', Consolas, ui-monospace, monospace" text-anchor="middle">GAME</text>
+                  <text x="104" y="138" fill="#ECEEF2" font-size="12" font-weight="600" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">游戏客户端</text>
+                  <text x="104" y="154" fill="#9AA3B2" font-size="9" font-weight="400" font-family="'Chakra Petch', Consolas, ui-monospace, monospace" text-anchor="middle">Aimlabs / KovaaK's</text>
+                  <text x="104" y="172" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">窗口 · 结算文件</text>
+                </g>
+
+                <!-- 节点 2：采集与导入 -->
+                <g>
+                  <rect x="216" y="96" width="128" height="84" rx="6" fill="#0D0F13"/>
+                  <rect x="216" y="96" width="128" height="84" rx="6" fill="#151820" stroke="#667183" stroke-width="1"/>
+                  <rect x="224" y="104" width="48" height="12" rx="2" fill="transparent" stroke="rgba(154,163,178,0.45)" stroke-width="0.8"/>
+                  <text x="248" y="113" fill="#9AA3B2" font-size="8" font-weight="500" letter-spacing="0.08em" font-family="'Chakra Petch', Consolas, ui-monospace, monospace" text-anchor="middle">INGEST</text>
+                  <text x="280" y="138" fill="#ECEEF2" font-size="12" font-weight="600" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">采集与导入</text>
+                  <text x="280" y="156" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">屏幕 · 音频 · 输入</text>
+                  <text x="280" y="172" fill="#9AA3B2" font-size="9" font-weight="400" font-family="'Chakra Petch', Consolas, ui-monospace, monospace" text-anchor="middle">Replay JSON / CSV</text>
+                </g>
+
+                <!-- 节点 3：本地后台服务（焦点） -->
+                <g>
+                  <rect x="392" y="96" width="128" height="84" rx="6" fill="#0D0F13"/>
+                  <rect x="392" y="96" width="128" height="84" rx="6" fill="rgba(255,90,90,0.10)" stroke="#FF5A5A" stroke-width="1.2"/>
+                  <rect x="400" y="104" width="36" height="12" rx="2" fill="transparent" stroke="rgba(255,90,90,0.65)" stroke-width="0.8"/>
+                  <text x="418" y="113" fill="#FF5A5A" font-size="8" font-weight="500" letter-spacing="0.08em" font-family="'Chakra Petch', Consolas, ui-monospace, monospace" text-anchor="middle">CORE</text>
+                  <text x="456" y="138" fill="#ECEEF2" font-size="12" font-weight="600" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">本地后台服务</text>
+                  <text x="456" y="154" fill="#9AA3B2" font-size="9" font-weight="400" font-family="'Chakra Petch', Consolas, ui-monospace, monospace" text-anchor="middle">127.0.0.1:52731</text>
+                  <text x="456" y="172" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">本机 API · 调度</text>
+                </g>
+
+                <!-- 节点 4：桌面界面 -->
+                <g>
+                  <rect x="744" y="96" width="128" height="84" rx="6" fill="#0D0F13"/>
+                  <rect x="744" y="96" width="128" height="84" rx="6" fill="#151820" stroke="#667183" stroke-width="1"/>
+                  <rect x="752" y="104" width="24" height="12" rx="2" fill="transparent" stroke="rgba(154,163,178,0.45)" stroke-width="0.8"/>
+                  <text x="764" y="113" fill="#9AA3B2" font-size="8" font-weight="500" letter-spacing="0.08em" font-family="'Chakra Petch', Consolas, ui-monospace, monospace" text-anchor="middle">UI</text>
+                  <text x="808" y="138" fill="#ECEEF2" font-size="12" font-weight="600" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">桌面界面</text>
+                  <text x="808" y="156" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">总览 · 记录 · 趋势</text>
+                  <text x="808" y="172" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">总结 · 训练 · 设置</text>
+                </g>
+
+                <!-- 节点 5：分析与训练 -->
+                <g>
+                  <rect x="568" y="252" width="128" height="84" rx="6" fill="#0D0F13"/>
+                  <rect x="568" y="252" width="128" height="84" rx="6" fill="#151820" stroke="#667183" stroke-width="1"/>
+                  <rect x="576" y="260" width="60" height="12" rx="2" fill="transparent" stroke="rgba(154,163,178,0.45)" stroke-width="0.8"/>
+                  <text x="606" y="269" fill="#9AA3B2" font-size="8" font-weight="500" letter-spacing="0.08em" font-family="'Chakra Petch', Consolas, ui-monospace, monospace" text-anchor="middle">ANALYSIS</text>
+                  <text x="632" y="294" fill="#ECEEF2" font-size="12" font-weight="600" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">分析与训练</text>
+                  <text x="632" y="312" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">统计 · 趋势 · 目标</text>
+                  <text x="632" y="328" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">极值 · 突破 · 保留</text>
+                </g>
+
+                <!-- 节点 6：AI 复盘（可选能力） -->
+                <g>
+                  <rect x="744" y="252" width="128" height="84" rx="6" fill="#0D0F13"/>
+                  <rect x="744" y="252" width="128" height="84" rx="6" fill="#151820" stroke="#667183" stroke-width="1" stroke-dasharray="4,3"/>
+                  <rect x="752" y="260" width="24" height="12" rx="2" fill="transparent" stroke="rgba(154,163,178,0.45)" stroke-width="0.8"/>
+                  <text x="764" y="269" fill="#9AA3B2" font-size="8" font-weight="500" letter-spacing="0.08em" font-family="'Chakra Petch', Consolas, ui-monospace, monospace" text-anchor="middle">AI</text>
+                  <text x="808" y="294" fill="#ECEEF2" font-size="12" font-weight="600" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">AI 复盘</text>
+                  <text x="808" y="312" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">单局 · 对比 · 周期</text>
+                  <text x="808" y="328" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">自动 · 自带 Key</text>
+                </g>
+
+                <!-- 节点 7：本机数据（焦点） -->
+                <g>
+                  <rect x="392" y="252" width="128" height="84" rx="6" fill="#0D0F13"/>
+                  <rect x="392" y="252" width="128" height="84" rx="6" fill="rgba(255,90,90,0.10)" stroke="#FF5A5A" stroke-width="1.2"/>
+                  <rect x="400" y="260" width="40" height="12" rx="2" fill="transparent" stroke="rgba(255,90,90,0.65)" stroke-width="0.8"/>
+                  <text x="420" y="269" fill="#FF5A5A" font-size="8" font-weight="500" letter-spacing="0.08em" font-family="'Chakra Petch', Consolas, ui-monospace, monospace" text-anchor="middle">STORE</text>
+                  <text x="456" y="294" fill="#ECEEF2" font-size="12" font-weight="600" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">本机数据</text>
+                  <text x="456" y="312" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">对局 · 指标 · 报告</text>
+                  <text x="456" y="328" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">录像 · 截图 · 备份</text>
+                </g>
+
+                <!-- 节点 8：DeepSeek API（可选外部服务） -->
+                <g>
+                  <rect x="744" y="408" width="128" height="84" rx="6" fill="#0D0F13"/>
+                  <rect x="744" y="408" width="128" height="84" rx="6" fill="rgba(236,238,242,0.03)" stroke="#667183" stroke-width="1" stroke-dasharray="4,3"/>
+                  <rect x="752" y="416" width="40" height="12" rx="2" fill="transparent" stroke="rgba(154,163,178,0.45)" stroke-width="0.8"/>
+                  <text x="772" y="425" fill="#9AA3B2" font-size="8" font-weight="500" letter-spacing="0.08em" font-family="'Chakra Petch', Consolas, ui-monospace, monospace" text-anchor="middle">CLOUD</text>
+                  <text x="808" y="450" fill="#ECEEF2" font-size="12" font-weight="600" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">DeepSeek API</text>
+                  <text x="808" y="470" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif" text-anchor="middle">仅收结构化证据</text>
+                </g>
+
+                <!-- 图例 -->
+                <line x1="40" y1="520" x2="920" y2="520" stroke="rgba(236,238,242,0.12)" stroke-width="0.8"/>
+                <text x="40" y="544" fill="#8C97A8" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif">图例</text>
+
+                <line x1="96" y1="540" x2="124" y2="540" stroke="#9AA3B2" stroke-width="1.2" marker-end="url(#aimlog-arch-arrow)"/>
+                <text x="132" y="544" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif">本机调用 / 读写</text>
+
+                <line x1="300" y1="540" x2="328" y2="540" stroke="#4C9AFF" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#aimlog-arch-arrow-link)"/>
+                <text x="336" y="544" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif">按需外发（可选）</text>
+
+                <rect x="480" y="534" width="16" height="12" rx="2" fill="transparent" stroke="#9AA3B2" stroke-width="1" stroke-dasharray="4,3"/>
+                <text x="504" y="544" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif">可选能力 / 外部服务</text>
+
+                <rect x="680" y="534" width="16" height="12" rx="2" fill="rgba(255,90,90,0.10)" stroke="#FF5A5A" stroke-width="1"/>
+                <text x="704" y="544" fill="#9AA3B2" font-size="12" font-weight="500" font-family="'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif">本地核心</text>
+              </svg>
+      </div>
+      <figcaption><b>系统架构图</b><span>六个本机模块、数据如何流动，以及可选 AI 的外部边界；窄屏可左右滑动查看。</span></figcaption>
+    </figure>
   </section>
 
   <section class="section screens-section" id="screens">
@@ -222,6 +415,6 @@
     <div class="footer-fine">© 2026 AimLog · AGPL-3.0 · Aimlabs 和 KovaaK's 是其各自权利人的商标。</div>
   </div>
 </footer>
-<script src="下载站.js"></script>
+<script src="下载站.js?v=20261230-arch"></script>
 </body>
 </html>
